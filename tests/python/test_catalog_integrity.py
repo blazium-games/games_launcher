@@ -147,6 +147,12 @@ def test_elf_with_a_pinned_signature_url_needs_a_pinned_key(monkeypatch):
         finalize_bytes(_entry(sha256=digest), digest, data)
 
 
+def test_pinned_linux_pubkey_is_configured():
+    key = catalog_integrity.PINNED_LINUX_PUBKEY.strip()
+    assert key.startswith("-----BEGIN PGP PUBLIC KEY BLOCK-----")
+    assert key.endswith("-----END PGP PUBLIC KEY BLOCK-----")
+
+
 def test_hash_mismatch_is_rejected():
     data = b"\x7fELF" + b"\x00" * 32
     with pytest.raises(IntegrityError, match="mismatch"):

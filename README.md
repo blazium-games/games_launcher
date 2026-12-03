@@ -6,6 +6,8 @@ Desktop player for [Blazium Games](https://blazium.games). It installs and plays
 
 Download the latest Windows setup from [Releases](https://github.com/blazium-games/games_launcher/releases). Windows 10 or 11, 64-bit. The program is `BlaziumLauncher.exe` at `{autopf}\Blazium\Games`, with `crash_reporter.exe` beside it. `blazium-cli` and `chauffeur` live in `{autopf}\Blazium`, next to `Engine` (BlaziumHub). Crash reports go to `https://crash.blazium.app/v1/reports`. The release also ships a Linux package, `blazium-games_<version>_amd64.deb` (installs to `/opt/blazium/games`), and `launcher.json` with each file's URL, size and SHA-256. macOS is not supported.
 
+The release job also publishes the installers to `https://cdn.blazium.online/launcher/<version>/` and the catalog to `https://cdn.blazium.online/launcher/launcher.json`. The launcher, its installer and chauffeur come from the games CDN, `cdn.blazium.online`. BlaziumHub, `blazium-cli` and `crash_reporter` come from the engine CDN, `cdn.blazium.app`. `blazium-cli update` reads the games CDN catalog first and falls back to the `launcher.json` on the GitHub release. The upload uses the `DO_ACCESS_KEY`, `DO_SECRET_KEY`, `DO_SPACE_NAME` and `DO_SPACE_REGION` secrets from the `production` environment, so it waits for an approval.
+
 ## Platform
 
 - Docs: [docs.blazium.games](https://docs.blazium.games) and the map [llms.txt](https://docs.blazium.games/llms.txt)
@@ -33,6 +35,17 @@ CI builds the launcher only with the `blazium-games/games_module` release pinned
 ```bash
 python3 ci/templates_pin.py pin --tag <templates tag> --dir <download dir> <editor and template asset names>
 ```
+
+### Forks and pull requests
+
+The launcher source is public, but the export templates are not. They come from private `games_module` releases, and the export job needs the `GAMES_MODULE_READ_TOKEN` secret. The `check` job (env example, packaging files, Python and Godot tests) runs for everyone, including forks. The `export`, `package-*` and `release` jobs run only on `main` in this repository, so a fork cannot produce a signed installer. Run the project from the Blazium editor to develop locally.
+
+## Licenses and notices
+
+- This repository is MIT licensed, see [LICENSE](LICENSE).
+- The installers ship `LAUNCHER_LICENSE.txt`, `NOTICE.txt`, `ENGINE_LICENSE.txt` and `ENGINE_COPYRIGHT.txt` (the engine's MIT license and third-party notices) from `packaging/notices/`. Refresh the `ENGINE_*` files when `ci/templates.lock.json` points at a new engine build.
+- The export template also contains the Blazium host module. That module is closed source and is not part of this repository.
+- Never put a token or key in this repository. `tests/python/test_repo_hygiene.py` fails on GitHub, DigitalOcean and private-key patterns, and `.gitleaks.toml` configures the same scan for gitleaks.
 
 ## License
 

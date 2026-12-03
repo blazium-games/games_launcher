@@ -188,7 +188,6 @@ jobs:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: export
     runs-on: windows-2022
-    environment: production
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -217,9 +216,32 @@ jobs:
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           & $iscc "/DMyAppVersion=0.1.0" "packaging\windows\blazium-games.iss"
           if (-not (Test-Path "packaging\windows\Output\BlaziumLauncher-Setup-0.1.0.exe")) { exit 1 }
-      - name: Sign Windows installer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-unsigned
+          path: packaging/windows/Output/*.exe
+          if-no-files-found: error
+
+  # The signing action is a container action, and a container action runs only on Linux. This
+  # job signs the installer the Windows job built, records the provenance of the signed file,
+  # and uploads the artifact the release job reads. It is the job that waits for approval.
+  sign-windows:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: package-windows
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: export-windows
+          path: export
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer-unsigned
+          path: unsigned
+      - name: Check signing secrets
         id: sign
-        shell: bash
         env:
           ES_USERNAME: ${{ secrets.ES_USERNAME }}
           ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
@@ -239,38 +261,34 @@ jobs:
           echo "sign=true" >> "$GITHUB_OUTPUT"
       # v6. Pinned so a retagged release cannot receive the signing secrets.
       - uses: bioblaze/sslcom-code-signer@57740ed8de661c667ea10e29fca4b1dab12ad560
-        if: github.event_name != 'pull_request' && steps.sign.outputs.sign == 'true'
+        if: steps.sign.outputs.sign == 'true'
         with:
           command: sign
           username: ${{ secrets.ES_USERNAME }}
           password: ${{ secrets.ES_PASSWORD }}
           credential_id: ${{ secrets.CREDENTIAL_ID }}
           totp_secret: ${{ secrets.ES_TOTP_SECRET }}
-          file_path: packaging/windows/Output/BlaziumLauncher-Setup-0.1.0.exe
-          output_path: packaging/windows/Output
+          file_path: unsigned/BlaziumLauncher-Setup-0.1.0.exe
+          output_path: signed
           environment_name: PROD
       - name: Record templates provenance
-        shell: bash
         run: |
           set -euo pipefail
-          if command -v python3 >/dev/null 2>&1; then
-            PY=python3
-          else
-            PY=python
-          fi
-          "$PY" ci/templates_pin.py record --file export/BlaziumLauncher.exe \
+          test -s signed/BlaziumLauncher-Setup-0.1.0.exe
+          mkdir -p out
+          cp signed/BlaziumLauncher-Setup-0.1.0.exe out/
+          python3 ci/templates_pin.py record --file export/BlaziumLauncher.exe \
             --editor blazium.windows.editor.x86_64.exe \
             --template blazium.windows.template_release.x86_64.exe \
             --template-alt blazium.windows.template_release.x86_64.blazium.exe \
-            --out packaging/windows/Output/engine-provenance-windows.json \
-            packaging/windows/Output/BlaziumLauncher-Setup-0.1.0.exe
+            --out out/engine-provenance-windows.json \
+            out/BlaziumLauncher-Setup-0.1.0.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer
           path: |
-            packaging/windows/Output/*.exe
-            packaging/windows/Output/engine-provenance-windows.json
-
+            out/*.exe
+            out/engine-provenance-windows.json
   package-linux:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: export
@@ -350,7 +368,7 @@ jobs:
 
   release:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [package-windows, package-linux]
+    needs: [sign-windows, package-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write

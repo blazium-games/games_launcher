@@ -1,6 +1,8 @@
 extends Window
 ## Friends list in its own window. Requests are confirmed before they are sent.
 
+const Brand := preload("res://scripts/brand.gd")
+
 var _box: VBoxContainer
 var _status: Label
 var _invite_picker: OptionButton
@@ -8,22 +10,37 @@ var _invite_send: Button
 
 
 func _ready() -> void:
+	title = "Friends"
+	min_size = Vector2i(420, 480)
+	size = Vector2i(480, 640)
+	Brand.install(self)
 	close_requested.connect(hide)
+	var backdrop := ColorRect.new()
+	backdrop.color = Brand.BG
+	backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
+	backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(backdrop)
 	var root := MarginContainer.new()
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_theme_constant_override("margin_left", 16)
+	root.add_theme_constant_override("margin_right", 16)
+	root.add_theme_constant_override("margin_top", 16)
+	root.add_theme_constant_override("margin_bottom", 16)
 	add_child(root)
 	_box = VBoxContainer.new()
+	_box.add_theme_constant_override("separation", 10)
 	root.add_child(_box)
-	_status = Label.new()
+	_status = Brand.label("", "Muted")
 	_box.add_child(_status)
 	var row := HBoxContainer.new()
 	_box.add_child(row)
 	var name := LineEdit.new()
 	name.placeholder_text = "username"
 	name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name.size_flags_stretch_ratio = 1
+	name.custom_minimum_size = Vector2(120, 40)
 	row.add_child(name)
-	var add := Button.new()
-	add.text = "Add friend"
+	var add := Brand.button("Add friend", "PrimaryButton")
 	add.pressed.connect(func () -> void:
 		var username := name.text.strip_edges().to_lower()
 		if username.is_empty():
@@ -35,8 +52,7 @@ func _ready() -> void:
 		)
 	)
 	row.add_child(add)
-	var reload := Button.new()
-	reload.text = "Refresh"
+	var reload := Brand.button("Refresh")
 	reload.pressed.connect(refresh)
 	_box.add_child(reload)
 
@@ -81,16 +97,14 @@ func _request(row: Dictionary) -> void:
 	var uid := str(row.get("uid", row.get("request_uid", "")))
 	var line := HBoxContainer.new()
 	line.add_child(_label(username))
-	var yes := Button.new()
-	yes.text = "Accept"
+	var yes := Brand.button("Accept", "PrimaryButton")
 	yes.pressed.connect(func () -> void:
 		var result := Session.respond_friend_request(uid, true)
 		_status.text = Session.friend_action_status(result, true)
 		if Session.ok(result):
 			refresh()
 	)
-	var no := Button.new()
-	no.text = "Decline"
+	var no := Brand.button("Decline")
 	no.pressed.connect(func () -> void:
 		var result := Session.respond_friend_request(uid, false)
 		_status.text = Session.friend_action_status(result, false)
@@ -108,8 +122,7 @@ func _friend(row: Dictionary, _playing: Dictionary) -> void:
 		return
 	var line := HBoxContainer.new()
 	line.add_child(_label(username))
-	var chat := Button.new()
-	chat.text = "Chat"
+	var chat := Brand.button("Chat")
 	chat.pressed.connect(func () -> void:
 		Shell.open_chat_friend(username)
 	)
@@ -125,8 +138,7 @@ func _friend(row: Dictionary, _playing: Dictionary) -> void:
 	if state != "":
 		var where := game_name if game_name != "" else state
 		line.add_child(_label(where))
-	var invite := Button.new()
-	invite.text = "Invite"
+	var invite := Brand.button("Invite")
 	invite.pressed.connect(func () -> void:
 		_invite(username)
 	)
@@ -148,8 +160,7 @@ func _invite(username: String) -> void:
 				title = Session.display_name("", str(row.get("game_uid", "")))
 			pick.add_item(title)
 			pick.set_item_metadata(pick.item_count - 1, str(row.get("game_uid", "")))
-	var send := Button.new()
-	send.text = "Send invite"
+	var send := Brand.button("Send invite", "PrimaryButton")
 	send.pressed.connect(func () -> void:
 		var uid := str(pick.get_item_metadata(pick.selected))
 		if uid.is_empty():
@@ -190,14 +201,13 @@ func _clear_invite_picker() -> void:
 
 
 func _section(title: String) -> void:
-	var label := _label(title)
-	label.add_theme_font_size_override("font_size", 18)
-	_box.add_child(label)
+	_box.add_child(_label(title, "Section"))
 
 
-func _label(text: String) -> Label:
-	var label := Label.new()
-	label.text = text
+func _label(text: String, variation: String = "Body") -> Label:
+	var label := Brand.label(text, variation)
+	label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	label.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	return label
 
 

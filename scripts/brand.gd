@@ -1,0 +1,365 @@
+## Visual tokens for the launcher.
+## Source: blazium-games/games_nginx master @ 6b6a5e79 (app/app.css, app/css/public.css,
+## app/css/layout.module.css). Accent #AF40DF, highlight text #C77DFF, surfaces
+## #09090B / #111114 / #16161A, text #F4F4F5, muted #A1A1AA, Inter, pill buttons.
+## Logo files are the site SVGs in assets/brand. No motion, so reduced-motion is the default.
+
+const BG := Color("09090b")
+const RAISED := Color("111114")
+const FIELD := Color("16161a")
+const FIELD_HOVER := Color("1c1c22")
+const TEXT := Color("f4f4f5")
+const MUTED := Color("a1a1aa")
+const ACCENT := Color("af40df")
+const ACCENT_HI := Color("c77dff")
+const ACCENT_HOVER := Color("9d33cc")
+const ACCENT_PRESSED := Color("8a2bb5")
+const DANGER := Color("9d2a2a")
+const DANGER_HOVER := Color("b33a3a")
+const DANGER_PRESSED := Color("7f2222")
+const LINE := Color(1, 1, 1, 0.08)
+const LINE_STRONG := Color(1, 1, 1, 0.14)
+const WHITE := Color("ffffff")
+const WASH := Color(0.6862745, 0.2509804, 0.8745098, 0.14)
+
+const MARK := "res://assets/brand/blazium-mark-purple-transparent.svg"
+const ICON := "res://assets/brand/blazium-app-icon-512.svg"
+const FONT_REGULAR := "res://assets/fonts/Inter-Regular.ttf"
+const FONT_SEMIBOLD := "res://assets/fonts/Inter-SemiBold.ttf"
+
+static var _theme: Theme
+static var _regular: Font
+static var _semibold: Font
+static var _icon_set := false
+
+
+static func theme() -> Theme:
+	if _theme == null:
+		_theme = _build()
+	return _theme
+
+
+static func install(node: Node) -> void:
+	var built := theme()
+	if node is Control:
+		(node as Control).theme = built
+	var window := node.get_window()
+	if window != null:
+		window.theme = built
+		window.title = "Blazium Games"
+	RenderingServer.set_default_clear_color(BG)
+	_apply_icon()
+
+
+static func wordmark() -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var mark := TextureRect.new()
+	mark.texture = _svg(MARK, 28)
+	mark.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	mark.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	mark.custom_minimum_size = Vector2(22, 28)
+	mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var name := Label.new()
+	name.text = "Blazium Games"
+	name.theme_type_variation = "Wordmark"
+	name.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(mark)
+	row.add_child(name)
+	return row
+
+
+static func button(text: String, variation: String = "Button") -> Button:
+	var control := Button.new()
+	control.text = text
+	control.theme_type_variation = variation
+	control.focus_mode = Control.FOCUS_ALL
+	control.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	control.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	if variation == "CardButton":
+		control.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		control.custom_minimum_size = Vector2(260, 72)
+	else:
+		control.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		var width := maxi(96, text.length() * 8 + 28)
+		control.custom_minimum_size = Vector2(width, 40)
+	return control
+
+
+static func panel() -> PanelContainer:
+	var control := PanelContainer.new()
+	control.theme_type_variation = "Card"
+	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return control
+
+
+static func label(text: String, variation: String = "Body") -> Label:
+	var control := Label.new()
+	control.text = text
+	control.theme_type_variation = variation
+	# A wrap width has to exist before the minimum height is measured, or a
+	# 0-wide label becomes one glyph per line and thousands of pixels tall.
+	control.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return control
+
+
+static func _build() -> Theme:
+	_regular = _font(FONT_REGULAR)
+	_semibold = _font(FONT_SEMIBOLD)
+	var built := Theme.new()
+	built.default_font = _regular
+	built.default_font_size = 15
+	_label(built, "Label", _regular, 15, TEXT)
+	_label(built, "PageTitle", _semibold, 28, TEXT)
+	_label(built, "Section", _semibold, 18, TEXT)
+	_label(built, "Wordmark", _semibold, 18, TEXT)
+	_label(built, "Body", _regular, 15, TEXT)
+	_label(built, "Muted", _regular, 14, MUTED)
+	built.set_constant("line_spacing", "PageTitle", 2)
+	built.set_constant("line_spacing", "Body", 2)
+	_buttons(built)
+	_fields(built)
+	_surfaces(built)
+	built.set_constant("separation", "VBoxContainer", 12)
+	built.set_constant("separation", "HBoxContainer", 8)
+	built.set_constant("h_separation", "HFlowContainer", 12)
+	built.set_constant("v_separation", "HFlowContainer", 12)
+	built.set_color("default_color", "RichTextLabel", TEXT)
+	built.set_font("normal_font", "RichTextLabel", _regular)
+	built.set_font_size("normal_font_size", "RichTextLabel", 15)
+	return built
+
+
+static func _label(built: Theme, kind: String, font: Font, size: int, color: Color) -> void:
+	if kind != "Label":
+		built.set_type_variation(kind, "Label")
+	built.set_font("font", kind, font)
+	built.set_font_size("font_size", kind, size)
+	built.set_color("font_color", kind, color)
+
+
+static func _buttons(built: Theme) -> void:
+	_button_kind(built, "Button", Color(0, 0, 0, 0), WASH, Color(0.6862745, 0.2509804, 0.8745098, 0.22), LINE_STRONG, TEXT, MUTED)
+	_button_kind(built, "PrimaryButton", ACCENT, ACCENT_HOVER, ACCENT_PRESSED, Color(0, 0, 0, 0), WHITE, Color(1, 1, 1, 0.72))
+	_button_kind(built, "DangerButton", DANGER, DANGER_HOVER, DANGER_PRESSED, Color(0, 0, 0, 0), WHITE, Color(1, 1, 1, 0.72))
+	var nav := _flat(Color(0, 0, 0, 0), 0, Color(0, 0, 0, 0), 12, 8)
+	var nav_hover := _flat(Color(1, 1, 1, 0.04), 8, Color(0, 0, 0, 0), 12, 8)
+	var nav_on := _flat(Color(0, 0, 0, 0), 0, ACCENT_HI, 12, 8)
+	nav_on.border_width_left = 0
+	nav_on.border_width_right = 0
+	nav_on.border_width_top = 0
+	nav_on.border_width_bottom = 3
+	built.set_type_variation("NavLink", "Button")
+	built.set_type_variation("NavCurrent", "Button")
+	for kind in ["NavLink", "NavCurrent"]:
+		built.set_font("font", kind, _semibold)
+		built.set_font_size("font_size", kind, 14)
+		built.set_color("font_hover_color", kind, TEXT)
+		built.set_color("font_pressed_color", kind, TEXT)
+		built.set_color("font_focus_color", kind, TEXT)
+		built.set_color("font_disabled_color", kind, MUTED)
+		built.set_stylebox("hover", kind, nav_hover)
+		built.set_stylebox("focus", kind, _focus_copy(nav))
+	built.set_color("font_color", "NavLink", MUTED)
+	built.set_stylebox("normal", "NavLink", nav)
+	built.set_stylebox("pressed", "NavLink", nav_hover)
+	built.set_stylebox("disabled", "NavLink", nav)
+	built.set_color("font_color", "NavCurrent", TEXT)
+	built.set_stylebox("normal", "NavCurrent", nav_on)
+	built.set_stylebox("pressed", "NavCurrent", nav_on)
+	built.set_stylebox("disabled", "NavCurrent", nav_on)
+	var card := _flat(FIELD, 16, LINE, 16, 16)
+	var card_hover := _flat(FIELD_HOVER, 16, Color(1, 1, 1, 0.16), 16, 16)
+	built.set_type_variation("CardButton", "Button")
+	built.set_font("font", "CardButton", _semibold)
+	built.set_font_size("font_size", "CardButton", 16)
+	built.set_color("font_color", "CardButton", TEXT)
+	built.set_color("font_hover_color", "CardButton", TEXT)
+	built.set_color("font_pressed_color", "CardButton", TEXT)
+	built.set_color("font_focus_color", "CardButton", TEXT)
+	built.set_color("font_disabled_color", "CardButton", MUTED)
+	built.set_stylebox("normal", "CardButton", card)
+	built.set_stylebox("hover", "CardButton", card_hover)
+	built.set_stylebox("pressed", "CardButton", card_hover)
+	built.set_stylebox("disabled", "CardButton", card)
+	built.set_stylebox("focus", "CardButton", _focus_copy(card))
+	for kind in ["Button", "PrimaryButton", "DangerButton", "NavLink", "NavCurrent", "CardButton"]:
+		built.set_constant("outline_size", kind, 0)
+
+
+static func _button_kind(built: Theme, kind: String, bg: Color, hover: Color, pressed: Color, border: Color, font: Color, disabled: Color) -> void:
+	if kind != "Button":
+		built.set_type_variation(kind, "Button")
+	built.set_font("font", kind, _semibold)
+	built.set_font_size("font_size", kind, 14)
+	built.set_color("font_color", kind, font)
+	built.set_color("font_hover_color", kind, font)
+	built.set_color("font_pressed_color", kind, font)
+	built.set_color("font_focus_color", kind, font)
+	built.set_color("font_disabled_color", kind, disabled)
+	var normal := _flat(bg, 24, border, 16, 8)
+	var over := _flat(hover, 24, border, 16, 8)
+	var down := _flat(pressed, 24, border, 16, 8)
+	var off := normal.duplicate()
+	off.bg_color.a = minf(off.bg_color.a, 0.45) if off.bg_color.a > 0.0 else 0.0
+	built.set_stylebox("normal", kind, normal)
+	built.set_stylebox("hover", kind, over)
+	built.set_stylebox("pressed", kind, down)
+	built.set_stylebox("disabled", kind, off)
+	built.set_stylebox("focus", kind, _focus_copy(normal))
+
+
+static func _fields(built: Theme) -> void:
+	var field := _flat(BG, 8, LINE_STRONG, 12, 10)
+	var focus := _flat(BG, 8, ACCENT, 12, 10)
+	focus.shadow_color = WASH
+	focus.shadow_size = 3
+	for kind in ["LineEdit", "TextEdit"]:
+		built.set_font("font", kind, _regular)
+		built.set_font_size("font_size", kind, 15)
+		built.set_color("font_color", kind, TEXT)
+		built.set_color("font_placeholder_color", kind, MUTED)
+		built.set_color("caret_color", kind, ACCENT_HI)
+		built.set_color("font_selected_color", kind, WHITE)
+		built.set_color("selection_color", kind, Color(0.6862745, 0.2509804, 0.8745098, 0.45))
+		built.set_stylebox("normal", kind, field)
+		built.set_stylebox("focus", kind, focus)
+		built.set_stylebox("read_only", kind, field)
+	built.set_stylebox("normal", "SpinBox", field)
+	built.set_stylebox("focus", "SpinBox", focus)
+	built.set_color("font_color", "SpinBox", TEXT)
+	built.set_font("font", "SpinBox", _regular)
+	built.set_color("font_color", "CheckBox", TEXT)
+	built.set_color("font_hover_color", "CheckBox", TEXT)
+	built.set_color("font_pressed_color", "CheckBox", TEXT)
+	built.set_color("font_focus_color", "CheckBox", TEXT)
+	built.set_font("font", "CheckBox", _regular)
+	built.set_font_size("font_size", "CheckBox", 15)
+	var option := _flat(BG, 8, LINE_STRONG, 12, 8)
+	built.set_stylebox("normal", "OptionButton", option)
+	built.set_stylebox("hover", "OptionButton", _flat(FIELD, 8, LINE_STRONG, 12, 8))
+	built.set_stylebox("pressed", "OptionButton", option)
+	built.set_stylebox("focus", "OptionButton", focus)
+	built.set_color("font_color", "OptionButton", TEXT)
+	built.set_color("font_hover_color", "OptionButton", TEXT)
+	built.set_font("font", "OptionButton", _regular)
+	var menu := _flat(FIELD, 8, LINE_STRONG, 8, 6)
+	built.set_stylebox("panel", "PopupMenu", menu)
+	built.set_stylebox("hover", "PopupMenu", _flat(WASH, 6, Color(0, 0, 0, 0), 8, 4))
+	built.set_color("font_color", "PopupMenu", TEXT)
+	built.set_color("font_hover_color", "PopupMenu", TEXT)
+	built.set_color("font_accelerator_color", "PopupMenu", MUTED)
+	built.set_font("font", "PopupMenu", _regular)
+	var tab := _flat(Color(0, 0, 0, 0), 0, Color(0, 0, 0, 0), 12, 8)
+	var tab_on := _flat(Color(0, 0, 0, 0), 0, ACCENT_HI, 12, 8)
+	tab_on.border_width_left = 0
+	tab_on.border_width_right = 0
+	tab_on.border_width_top = 0
+	tab_on.border_width_bottom = 3
+	built.set_stylebox("tab_unselected", "TabContainer", tab)
+	built.set_stylebox("tab_hovered", "TabContainer", tab)
+	built.set_stylebox("tab_selected", "TabContainer", tab_on)
+	built.set_stylebox("tab_focus", "TabContainer", _focus_copy(tab))
+	built.set_stylebox("panel", "TabContainer", _flat(Color(0, 0, 0, 0), 0, Color(0, 0, 0, 0), 0, 0))
+	built.set_color("font_selected_color", "TabContainer", TEXT)
+	built.set_color("font_unselected_color", "TabContainer", MUTED)
+	built.set_color("font_hovered_color", "TabContainer", TEXT)
+	built.set_font("font", "TabContainer", _semibold)
+	var border := _flat(BG, 10, LINE, 0, 0)
+	built.set_stylebox("embedded_border", "Window", border)
+	built.set_stylebox("embedded_unfocused_border", "Window", border)
+	built.set_color("title_color", "Window", TEXT)
+	built.set_font("title_font", "Window", _semibold)
+	built.set_font_size("title_font_size", "Window", 13)
+	built.set_constant("title_height", "Window", 32)
+
+
+static func _surfaces(built: Theme) -> void:
+	var card := _flat(FIELD, 16, LINE, 16, 16)
+	built.set_type_variation("Card", "PanelContainer")
+	built.set_stylebox("panel", "Card", card)
+	var dialog := _flat(RAISED, 16, LINE_STRONG, 20, 20)
+	dialog.shadow_color = Color(0, 0, 0, 0.45)
+	dialog.shadow_size = 18
+	dialog.shadow_offset = Vector2(0, 8)
+	built.set_type_variation("Dialog", "PanelContainer")
+	built.set_stylebox("panel", "Dialog", dialog)
+	var notice := _flat(RAISED, 8, ACCENT, 14, 10)
+	notice.corner_radius_top_left = 2
+	notice.corner_radius_bottom_left = 2
+	notice.border_width_top = 0
+	notice.border_width_right = 0
+	notice.border_width_bottom = 0
+	notice.border_width_left = 3
+	built.set_type_variation("Notice", "PanelContainer")
+	built.set_stylebox("panel", "Notice", notice)
+	built.set_stylebox("panel", "Panel", _flat(FIELD, 16, LINE, 16, 16))
+	built.set_stylebox("panel", "PanelContainer", card)
+
+
+static func _flat(bg: Color, radius: int, border: Color, pad_x: int, pad_y: int) -> StyleBoxFlat:
+	var box := StyleBoxFlat.new()
+	box.bg_color = bg
+	box.set_corner_radius_all(radius)
+	box.border_color = border
+	box.set_border_width_all(1 if border.a > 0.0 else 0)
+	box.content_margin_left = pad_x
+	box.content_margin_right = pad_x
+	box.content_margin_top = pad_y
+	box.content_margin_bottom = pad_y
+	box.anti_aliasing = true
+	return box
+
+
+static func _focus_copy(base: StyleBoxFlat) -> StyleBoxFlat:
+	var box := base.duplicate() as StyleBoxFlat
+	box.border_color = ACCENT
+	box.set_border_width_all(2)
+	box.expand_margin_left = 1
+	box.expand_margin_right = 1
+	box.expand_margin_top = 1
+	box.expand_margin_bottom = 1
+	return box
+
+
+static func _font(path: String) -> FontFile:
+	var font := FontFile.new()
+	font.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
+	font.hinting = TextServer.HINTING_LIGHT
+	font.data = FileAccess.get_file_as_bytes(path)
+	return font
+
+
+static func _svg(path: String, height: int) -> Texture2D:
+	var bytes := FileAccess.get_file_as_bytes(path)
+	var image := Image.new()
+	var scale := 1.0
+	if height > 0 and bytes.size() > 0:
+		var text := bytes.get_string_from_utf8()
+		var marker := "height=\""
+		var at := text.find(marker)
+		if at >= 0:
+			var end := text.find("\"", at + marker.length())
+			var raw := text.substr(at + marker.length(), end - at - marker.length())
+			var svg_h := float(raw)
+			if svg_h > 0.0:
+				scale = float(height) / svg_h
+	image.load_svg_from_buffer(bytes, scale)
+	return ImageTexture.create_from_image(image)
+
+
+static func _apply_icon() -> void:
+	if _icon_set:
+		return
+	var bytes := FileAccess.get_file_as_bytes(ICON)
+	if bytes.is_empty():
+		return
+	var image := Image.new()
+	if image.load_svg_from_buffer(bytes, 1.0) != OK:
+		return
+	DisplayServer.set_icon(image)
+	_icon_set = true

@@ -32,9 +32,14 @@ var _top_up_min: int = TOP_UP_MIN_CENTS
 var _top_up_max: int = TOP_UP_CAP_CENTS
 var _fee_bps: int = CARD_FEE_BPS
 var _fee_fixed: int = CARD_FEE_FIXED_CENTS
+var ui_preview: bool = false
+var preview_signed_in: bool = false
+var preview_library_mode: String = "full"
 
 
 func _ready() -> void:
+	if OS.get_cmdline_user_args().has("--ui-preview"):
+		enable_ui_preview()
 	var host := _host()
 	if host == null:
 		return
@@ -70,6 +75,8 @@ func ok(result: Dictionary) -> bool:
 
 
 func is_authenticated() -> bool:
+	if ui_preview:
+		return preview_signed_in
 	var host := _host()
 	if host == null or not host.has_method("is_authenticated"):
 		return false
@@ -77,6 +84,11 @@ func is_authenticated() -> bool:
 
 
 func start_login() -> void:
+	if ui_preview:
+		login_error = ""
+		login_url = "https://blazium.games/login"
+		login_url_ready.emit(login_url)
+		return
 	var host := _host()
 	if host != null and host.has_method("start_login"):
 		host.start_login()
@@ -124,6 +136,8 @@ func call_host(method: String, args: Array = []) -> Dictionary:
 
 
 func library() -> Dictionary:
+	if ui_preview:
+		return _preview_library()
 	if _library_fresh:
 		return _library
 	var live := payload(call_host("get_library"))
@@ -170,6 +184,8 @@ func library_cache_path() -> String:
 
 
 func files(game_uid: String) -> Dictionary:
+	if ui_preview:
+		return _preview_files(game_uid)
 	return payload(call_host("list_game_files", [game_uid]))
 
 
@@ -178,10 +194,15 @@ func download(file_uid: String) -> Dictionary:
 
 
 func wallet() -> Dictionary:
+	if ui_preview:
+		return {"balance_cents": 2500, "credit_cents": 0, "available_cents": 2500}
 	return payload(call_host("get_wallet"))
 
 
 func quote(game_uid: String, kind: String, amount_cents: int) -> Dictionary:
+	if ui_preview:
+		var cents := amount_cents if amount_cents > 0 else _preview_price(game_uid)
+		return {"price_cents": cents, "total_cents": cents}
 	return payload(call_host("quote_purchase", [game_uid, kind, amount_cents]))
 
 
@@ -196,6 +217,8 @@ func create_top_up(amount_cents: int) -> Dictionary:
 
 
 func top_up(uid: String) -> Dictionary:
+	if ui_preview:
+		return {"status": "pending", "top_up_uid": uid}
 	return payload(call_host("get_top_up", [uid]))
 
 
@@ -214,6 +237,10 @@ func report_bug(game_uid: String, message: String) -> Dictionary:
 
 
 func friends() -> Dictionary:
+	if ui_preview:
+		var body := _preview_friends()
+		_note_friends(body)
+		return body
 	var body := payload(call_host("list_friends"))
 	_note_friends(body)
 	return body
@@ -236,11 +263,15 @@ func irc_session() -> Dictionary:
 
 
 func shelf(kind: String) -> Dictionary:
+	if ui_preview:
+		return _preview_shelf(kind)
 	var os_name := "windows" if OS.get_name() == "Windows" else "linux"
 	return payload(call_host("get_shelf", [kind, os_name, 24]))
 
 
 func search_games(query: String) -> Dictionary:
+	if ui_preview:
+		return {"games": _preview_search(query)}
 	return payload(call_host("get_public_games", [query, "game", 1, 24]))
 
 
@@ -276,10 +307,14 @@ func listing(game_uid: String) -> Dictionary:
 
 
 func overview(game_uid: String) -> Dictionary:
+	if ui_preview:
+		return _preview_overview(game_uid)
 	return payload(call_host("get_game_overview", [owner_name(game_uid), game_uid]))
 
 
 func changelog(game_uid: String) -> Dictionary:
+	if ui_preview:
+		return _preview_changelog(game_uid)
 	return payload(call_host("get_game_changelog", [owner_name(game_uid), game_uid]))
 
 
@@ -437,6 +472,8 @@ func _rows(body: Dictionary, keys: Array) -> Array:
 
 
 func public_user(username: String) -> Dictionary:
+	if ui_preview:
+		return {"username": username, "display_name": "Sample Player"}
 	return payload(call_host("get_public_user", [username]))
 
 
@@ -540,6 +577,8 @@ func top_up_max_cents() -> int:
 
 
 func load_payment_options() -> void:
+	if ui_preview:
+		return
 	var body := payload(call_host("get_payment_options"))
 	if not ok(body):
 		return
@@ -645,6 +684,137 @@ func friend_action_status(result: Dictionary, accept: bool) -> String:
 	if ok(result):
 		return "Accepted" if accept else "Declined"
 	return error_text(result)
+
+
+func enable_ui_preview() -> void:
+	ui_preview = true
+	preview_signed_in = true
+	preview_library_mode = "full"
+	profile = {"username": "sample_player", "display_name": "Sample Player"}
+
+
+func ui_preview_active() -> bool:
+	return ui_preview
+
+
+func _preview_rows() -> Array:
+	return [
+		{"uid": "sample-harbor", "game_uid": "sample-harbor", "name": "Harbor (sample)", "username": "sample_studio", "summary": "Sample listing used to preview the launcher. Not a real game.", "price_cents": 1299, "donations_enabled": false},
+		{"uid": "sample-northline", "game_uid": "sample-northline", "name": "Northline (sample)", "username": "sample_studio", "summary": "Sample listing used to preview the launcher. Not a real game.", "price_cents": 0, "donations_enabled": false},
+		{"uid": "sample-kit", "game_uid": "sample-kit", "name": "Field Kit (sample)", "username": "sample_maker", "summary": "Sample listing used to preview the launcher. Not a real game.", "price_cents": 499, "donations_enabled": false},
+		{"uid": "sample-lane", "game_uid": "sample-lane", "name": "Lane (sample)", "username": "sample_maker", "summary": "Sample listing used to preview the launcher. Not a real game.", "price_cents": 0, "donations_enabled": true},
+	]
+
+
+func _preview_owned_ids() -> Array:
+	return ["sample-harbor", "sample-northline"]
+
+
+func _preview_by_uid(uid: String) -> Dictionary:
+	for row in _preview_rows():
+		if str(row.get("uid", "")) == uid:
+			return row
+	return {}
+
+
+func _preview_price(uid: String) -> int:
+	return int(_preview_by_uid(uid).get("price_cents", 0))
+
+
+func _preview_library() -> Dictionary:
+	if preview_library_mode == "error":
+		_library_fresh = false
+		_library_live = false
+		_library = {}
+		return {"success": false, "error": {"message": "Could not load your library. (sample)"}}
+	var rows: Array = []
+	if preview_library_mode != "empty":
+		for uid in _preview_owned_ids():
+			var row := _preview_by_uid(uid)
+			rows.append({"game_uid": uid, "name": str(row.get("name", uid)), "username": str(row.get("username", ""))})
+	_library = {"library": rows}
+	_library_fresh = true
+	_library_live = preview_library_mode != "offline"
+	if preview_library_mode == "offline":
+		_library_saved_at = int(Time.get_unix_time_from_system()) - 3600
+	else:
+		_library_saved_at = 0
+	_index_owners(_library)
+	return _library
+
+
+func _preview_shelf(kind: String) -> Dictionary:
+	var games: Array = []
+	if kind == "featured":
+		games = _preview_rows()
+	elif kind == "new":
+		games = [_preview_by_uid("sample-kit"), _preview_by_uid("sample-lane")]
+	elif kind == "recently_updated":
+		games = [_preview_by_uid("sample-northline")]
+	return {"games": games}
+
+
+func _preview_search(query: String) -> Array:
+	var needle := query.strip_edges().to_lower()
+	var games: Array = []
+	for row in _preview_rows():
+		var name := str(row.get("name", "")).to_lower()
+		if needle == "" or name.find(needle) >= 0:
+			games.append(row)
+	return games
+
+
+func _preview_overview(uid: String) -> Dictionary:
+	var row := _preview_by_uid(uid)
+	if row.is_empty():
+		return {"success": false, "error": {"message": "Could not load this game. (sample)"}}
+	var body := {
+		"name": str(row.get("name", "")),
+		"summary": str(row.get("summary", "")),
+		"username": str(row.get("username", "")),
+		"price_cents": int(row.get("price_cents", 0)),
+		"donations_enabled": bool(row.get("donations_enabled", false)),
+	}
+	if uid == "sample-harbor":
+		body["skus"] = [{"name": "Sample edition", "price_cents": 1999}]
+	return body
+
+
+func _preview_changelog(uid: String) -> Dictionary:
+	if uid != "sample-harbor":
+		return {}
+	return {"changelogs": [{"title": "Sample update", "description": "Preview text for the changelog block."}]}
+
+
+func _preview_files(uid: String) -> Dictionary:
+	var os_name := "windows" if OS.get_name() == "Windows" else "linux"
+	if uid == "sample-mod":
+		return {
+			"channel": "stable",
+			"parent": {"uid": "sample-harbor"},
+			"mod_settings": {"loader": "sample", "install_path": "mods/sample"},
+			"files": [{"file_uid": "file-mod", "os": os_name, "channel": "stable", "downloadable": true, "latest": true}],
+		}
+	if _preview_by_uid(uid).is_empty() and uid != "sample-revoked":
+		return {"files": []}
+	return {
+		"channel": "stable",
+		"files": [
+			{"file_uid": "file-old", "os": os_name, "channel": "stable", "downloadable": true, "latest": false, "build_id": "sample-1"},
+			{"file_uid": "file-new", "os": os_name, "channel": "stable", "downloadable": true, "latest": true, "build_id": "sample-2"},
+		],
+	}
+
+
+func _preview_friends() -> Dictionary:
+	return {
+		"requests": [{"username": "sample_request", "uid": "req-sample"}],
+		"outgoing": [{"username": "sample_outgoing"}],
+		"friends": [
+			{"username": "sample_friend", "presence": {"state": "playing", "game": {"name": "Harbor (sample)"}}},
+			{"username": "sample_idle", "presence": {"state": "online"}},
+		],
+	}
 
 
 func _note_friends(body: Dictionary) -> void:

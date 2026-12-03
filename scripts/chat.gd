@@ -1,6 +1,8 @@
 extends Window
 ## One window, one tab per friend or game channel. Sending and invites wait for confirm.
 
+const Brand := preload("res://scripts/brand.gd")
+
 var _tabs: TabContainer
 var _pages: Dictionary = {}
 var _status: Label
@@ -8,12 +10,27 @@ var _retry: Button
 
 
 func _ready() -> void:
+	title = "Chat"
+	min_size = Vector2i(480, 420)
+	size = Vector2i(640, 520)
+	Brand.install(self)
 	close_requested.connect(hide)
+	var backdrop := ColorRect.new()
+	backdrop.color = Brand.BG
+	backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
+	backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(backdrop)
+	var margin := MarginContainer.new()
+	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 12)
+	margin.add_theme_constant_override("margin_right", 12)
+	margin.add_theme_constant_override("margin_top", 8)
+	margin.add_theme_constant_override("margin_bottom", 12)
+	add_child(margin)
 	var root := VBoxContainer.new()
-	root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	add_child(root)
-	_status = Label.new()
-	_status.text = ""
+	root.add_theme_constant_override("separation", 8)
+	margin.add_child(root)
+	_status = Brand.label("", "Muted")
 	root.add_child(_status)
 	_tabs = TabContainer.new()
 	_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -32,8 +49,7 @@ func _on_status(text: String) -> void:
 	if text.begins_with("Chat login failed"):
 		if _retry != null and is_instance_valid(_retry):
 			return
-		_retry = Button.new()
-		_retry.text = "Retry chat"
+		_retry = Brand.button("Retry chat", "PrimaryButton")
 		_retry.pressed.connect(func () -> void:
 			IrcClient.allow_chat_retry()
 			if _retry != null and is_instance_valid(_retry):
@@ -83,8 +99,8 @@ func _ensure(key: String, title: String, game: bool) -> void:
 	var input := LineEdit.new()
 	input.placeholder_text = "Message"
 	input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var send := Button.new()
-	send.text = "Send"
+	input.custom_minimum_size = Vector2(0, 40)
+	var send := Brand.button("Send", "PrimaryButton")
 	send.pressed.connect(func () -> void:
 		var text := input.text
 		input.text = ""
@@ -102,10 +118,10 @@ func _ensure(key: String, title: String, game: bool) -> void:
 	row.add_child(input)
 	row.add_child(send)
 	if not game:
-		var invite := Button.new()
-		invite.text = "Invite"
+		var invite := Brand.button("Invite")
 		var uid_box := LineEdit.new()
 		uid_box.placeholder_text = "game id"
+		uid_box.custom_minimum_size = Vector2(120, 40)
 		invite.pressed.connect(func () -> void:
 			var uid := uid_box.text.strip_edges()
 			if uid.is_empty():
@@ -121,6 +137,8 @@ func _ensure(key: String, title: String, game: bool) -> void:
 	var index := page.get_index()
 	_pages[key] = {"index": index, "log": log, "title": title, "game": game}
 	_tabs.current_tab = index
+	if Session.ui_preview_active():
+		log.append_text("sample_friend: Sample message for layout preview.\n")
 
 
 func _on_line(channel: String, nick: String, text: String, at: int) -> void:
@@ -136,8 +154,7 @@ func _on_line(channel: String, nick: String, text: String, at: int) -> void:
 			var invite_when := Time.get_datetime_string_from_unix_time(at, true)
 			var title := Session.game_title(uid)
 			invite_log.append_text("%s %s\n" % [invite_when, IrcClient.play_invite_line(nick, title)])
-			var join := Button.new()
-			join.text = "Join %s" % IrcClient.play_invite_label(title)
+			var join := Brand.button("Join %s" % IrcClient.play_invite_label(title), "PrimaryButton")
 			join.pressed.connect(func () -> void:
 				Shell.show_play_card(uid)
 			)

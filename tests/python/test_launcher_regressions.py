@@ -206,6 +206,18 @@ def test_installer_never_waits_silently_and_shows_download_progress():
     assert "WizardSilent" in iss
 
 
+def test_installer_unpacks_the_hub_script_before_files_are_copied_and_closes_the_launcher():
+    iss = _text("packaging/windows/blazium-games.iss")
+    # PrepareToInstall runs before any file is copied, so {tmp} has nothing unless it is extracted.
+    assert 'Source: "select_hub.ps1"; DestDir: "{tmp}"; Flags: dontcopy' in iss
+    assert "ExtractTemporaryFile('select_hub.ps1')" in iss
+    # Restart Manager cannot end the launcher, so setup and uninstall close its window first.
+    assert "procedure StopRunningLauncher" in iss
+    assert "CloseMainWindow" in iss
+    assert "function InitializeUninstall" in iss
+    assert iss.index("StopRunningLauncher;") < iss.index("PrepareHub(Detail)")
+
+
 def test_hub_is_found_in_both_folder_layouts():
     iss = _text("packaging/windows/blazium-games.iss")
     assert "Hub\\BlaziumHub.exe" in iss

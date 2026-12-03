@@ -15,7 +15,7 @@
 ; last page lists what was installed and what was skipped. Nothing waits on a hidden
 ; process: the launcher is started with no wait after the install.
 ;
-; Exit codes (Inno Setup's): 0 installed, 5 cancelled by the user, 8 a silent
+; Exit codes (Inno Setup's): 0 installed, 5 cancelled by the user, 7 a silent
 ; /INSTALLHUB could not download or verify the Hub, so nothing was installed.
 ; A silent Hub setup that fails after the files were copied is only logged. Use /LOG.
 
@@ -50,6 +50,9 @@ ChangesAssociations=yes
 ChangesEnvironment=yes
 UninstallDisplayIcon={app}\{#MyAppExeName}
 CloseApplications=yes
+; Always write a log, even without /LOG. It goes to %TEMP% as Setup Log <date> #<n>.txt and a copy is kept in {app}\logs.
+SetupLogging=yes
+UninstallLogging=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -69,9 +72,10 @@ Source: "..\..\LICENSE"; DestDir: "{app}\licenses"; DestName: "LAUNCHER_LICENSE.
 Source: "..\notices\NOTICE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\notices\ENGINE_LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\notices\ENGINE_COPYRIGHT.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
-; {app} can be any folder passed with /DIR. The elevated setup runs this script,
-; so it goes to {tmp}, which only administrators can write to.
-Source: "select_hub.ps1"; DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall
+; {app} can be any folder passed with /DIR. The elevated setup runs this script, so it
+; is unpacked into {tmp}, which only administrators can write to, by ExtractTemporaryFile.
+; It is needed before any file is copied, which is why it is marked dontcopy.
+Source: "select_hub.ps1"; DestDir: "{tmp}"; Flags: dontcopy
 
 [InstallDelete]
 Type: files; Name: "{app}\select_hub.ps1"
@@ -236,6 +240,23 @@ begin
   Result := True;
 end;
 
+// The launcher is an engine app. Windows Restart Manager asks it to end the session, which
+// it ignores, and the upgrade then waits 30 seconds and fails. Ask it to close the way the
+// window's X does, and end it only when it has no window or does not answer in 15 seconds.
+procedure StopRunningLauncher;
+var
+  Dir, Command: String;
+  ResultCode: Integer;
+begin
+  Dir := ExpandConstant('{app}');
+  StringChangeEx(Dir, '''', '''''', True);
+  Command := '$d = ''' + Dir + '\''; Get-Process BlaziumLauncher -ErrorAction SilentlyContinue | ' +
+    'Where-Object { $_.Path -and $_.Path.StartsWith($d, [StringComparison]::OrdinalIgnoreCase) } | ' +
+    'ForEach-Object { if (-not $_.CloseMainWindow() -or -not $_.WaitForExit(15000)) { $_.Kill() } }';
+  Log('Closing BlaziumLauncher if it is running');
+  Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "' + Command + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
 // Runs select_hub.ps1 for one phase. The call pumps messages, so the wizard stays alive.
 function RunHubScript(const Phase, Extra: String): Boolean;
 var
@@ -261,8 +282,9 @@ begin
   SetupPath := ExpandConstant('{tmp}\BlaziumHub-Setup.exe');
   DeleteFile(PlanPath);
   DeleteFile(SetupPath);
-  if not FileExists(ExpandConstant('{tmp}\select_hub.ps1')) then
-  begin
+  try
+    ExtractTemporaryFile('select_hub.ps1');
+  except
     Detail := 'select_hub.ps1 is missing from this setup.';
     exit;
   end;
@@ -393,6 +415,9 @@ begin
   HubSetupPath := '';
   HubSummary := '';
   CliWasPresent := CliAlreadyInstalled;
+  Log('BlaziumLauncher setup {#MyAppVersion}');
+  Log('Command line: ' + GetCmdTail);
+  Log('Shared root: ' + SharedRoot + '; Hub present: ' + IntToStr(Ord(HubInstalledIn(SharedRoot))) + '; blazium-cli present: ' + IntToStr(Ord(CliWasPresent)));
   for I := 1 to ParamCount do
   begin
     Arg := Uppercase(ParamStr(I));
@@ -401,6 +426,7 @@ begin
     if Arg = '/INSTALLHUB' then
       HubParam := True;
   end;
+  Log('Options: /NOCLI=' + IntToStr(Ord(SkipProtocol)) + ' /INSTALLHUB=' + IntToStr(Ord(HubParam)));
 end;
 
 // Runs before any file is copied, so a failed or cancelled download changes nothing.
@@ -409,10 +435,19 @@ var
   Detail: String;
 begin
   Result := '';
+  Log('Step: prepare to install (silent=' + IntToStr(Ord(WizardSilent)) + ', install dir ' + ExpandConstant('{app}') + ')');
+  StopRunningLauncher;
   if not (HubParam or WizardIsTaskSelected('installhub')) then
+  begin
+    Log('Step: BlaziumHub not requested');
     exit;
+  end;
+  Log('Step: BlaziumHub requested');
   if PrepareHub(Detail) then
+  begin
+    Log('Step: BlaziumHub ' + HubVersion + ' downloaded and verified');
     exit;
+  end;
   if WizardSilent then
     Result := 'BlaziumHub could not be installed. ' + Detail
   else
@@ -447,8 +482,18 @@ var
   ResultCode: Integer;
   Already: Boolean;
 begin
+  if CurStep = ssInstall then
+    Log('Step: copying files');
+  if CurStep = ssDone then
+  begin
+    Log('Step: done. ' + ProtocolSummary + ' ' + HubSummary);
+    ForceDirectories(ExpandConstant('{app}\logs'));
+    CopyFile(ExpandConstant('{log}'), ExpandConstant('{app}\logs\setup-{#MyAppVersion}.log'), False);
+    exit;
+  end;
   if CurStep <> ssPostInstall then
     exit;
+  Log('Step: post install');
   if HubSetupPath <> '' then
     InstallHubNow;
   SetStatus('Registering BlaziumLauncher with Windows.');
@@ -456,7 +501,13 @@ begin
   if not RegQueryStringValue(HKLM, EnvironmentKey, 'BLAZIUM', Existing) then
     RegWriteExpandStringValue(HKLM, EnvironmentKey, 'BLAZIUM', SharedRoot);
   EnvAddPath(SharedRoot);
+  Log('Step: BLAZIUM=' + SharedRoot + ' and PATH checked');
   SaveText(ExpandConstant('{app}\VERSION'), '{#MyAppVersion}');
+  Log('Step: wrote ' + ExpandConstant('{app}\VERSION'));
+  if Already then
+    Log('Step: blazium:// handler left alone (/NOCLI or blazium-cli already present)')
+  else
+    Log('Step: registering the blazium:// handler');
   if not Already then
   begin
     RegWriteStringValue(HKLM, ProtocolOwnerKey, 'ProtocolOwner', '1');
@@ -466,8 +517,15 @@ begin
   end;
   // No wait. The first start of an unsigned or unknown program can take a long time on a
   // machine that scans new files, and the installer must not sit silent behind it.
+  Log('Step: starting the launcher once, without waiting');
   SetStatus('Starting BlaziumLauncher once to create its local settings.');
   ExecAsOriginalUser(ExpandConstant('{app}\{#MyAppExeName}'), '--ensure-launcher-remote', '', SW_HIDE, ewNoWait, ResultCode);
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  StopRunningLauncher;
+  Result := True;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -487,6 +545,7 @@ begin
   if not HubInstalled then
     DeleteFile(CliPath);
   CliExists := FileExists(CliPath);
+  Log('Uninstall: Hub present=' + IntToStr(Ord(HubInstalled)) + ', blazium-cli kept=' + IntToStr(Ord(CliExists)));
   ChauffeurExists := FileExists(AddBackslash(SharedRoot) + 'chauffeur.exe');
   if not HubInstalled and not CliExists and not ChauffeurExists then
   begin

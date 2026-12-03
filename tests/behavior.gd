@@ -434,6 +434,9 @@ func _sweep(installs: Node, session: Node, updates: Node, router: Node) -> void:
 	check(remote.should_register_user_scheme("Linux", 1000), "the desktop user registers the scheme")
 	check(not remote.should_register_user_scheme("Linux", 0), "root does not register the scheme")
 	check(not remote.should_register_user_scheme("Windows", 1), "windows does not call xdg-mime")
+	check(remote.advertised_port(39220, 39221) == 39221, "the remote file names the port that is really listening")
+	check(remote.advertised_port(39220, 0) == 39220, "a server that is not up keeps the configured port")
+	check(remote.advertised_port(39220, 70000) == 39220, "an impossible port is ignored")
 	var confirm: Node = root.get_node("Confirm")
 	var first: Dictionary = confirm.ask("one", "First", "keep me", func () -> void:
 		pass)

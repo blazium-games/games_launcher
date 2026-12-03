@@ -79,15 +79,27 @@ func _ensure_file() -> void:
 		token = _random_token()
 	host = "127.0.0.1"
 	port = DEFAULT_PORT
+	_write_file(int(parsed.get("created_unix", Time.get_unix_time_from_system())))
+
+
+func _write_file(created_unix: int) -> void:
 	var payload := {
 		"host": host,
 		"port": port,
 		"token": token,
 		"executable": OS.get_executable_path(),
-		"created_unix": int(parsed.get("created_unix", Time.get_unix_time_from_system())),
+		"created_unix": created_unix,
 	}
 	if not OwnerOnlyFile.write(config_path, JSON.stringify(payload, "\t")):
 		push_warning("launcher_remote.json could not be written owner-only")
+
+
+## The server reuses an HTTP listener that is already open, so it can end up on a port other than
+## the one asked for. The file must name the port that is really listening, or no client can connect.
+func advertised_port(configured: int, actual: int) -> int:
+	if actual > 0 and actual <= 65535:
+		return actual
+	return configured
 
 
 func _random_token() -> String:
@@ -110,10 +122,14 @@ func _start() -> void:
 	var server = Engine.get_singleton("RemoteControlServer")
 	if server.has_method("set_token"):
 		server.set_token(token)
-	if server.has_method("is_started") and bool(server.is_started()):
-		return
-	if server.has_method("start"):
+	if server.has_method("start") and not (server.has_method("is_started") and bool(server.is_started())):
 		server.start()
+	if server.has_method("get_port"):
+		var actual := advertised_port(port, int(server.get_port()))
+		if actual != port:
+			port = actual
+			var parsed := _read_owner_only(config_path)
+			_write_file(int(parsed.get("created_unix", Time.get_unix_time_from_system())))
 
 
 func _register() -> void:

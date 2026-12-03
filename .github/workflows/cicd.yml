@@ -10,6 +10,20 @@ permissions:
   contents: read
 
 jobs:
+  # MAJOR.MINOR comes from VERSION_BASE and the patch counts commits since it last changed, so
+  # every push to main has a version nobody has shipped before.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Compute version
+        id: v
+        run: python3 ci/version.py compute --github-output
+
   check:
     runs-on: ubuntu-latest
     steps:
@@ -51,7 +65,7 @@ jobs:
 
   export:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: check
+    needs: [check, version]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -130,6 +144,8 @@ jobs:
       - name: Download chauffeur
         if: steps.host.outputs.ready == 'true'
         shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           if command -v python3 >/dev/null 2>&1; then
@@ -140,7 +156,7 @@ jobs:
           mkdir -p export
           "$PY" ci/fetch_chauffeur.py --platform "${{ matrix.chauffeur_platform }}" --name "${{ matrix.chauffeur_name }}" --out "export/${{ matrix.chauffeur_name }}"
           test -f "export/${{ matrix.chauffeur_name }}"
-          printf '0.1.0\n' > export/VERSION
+          printf '%s\n' "${VERSION}" > export/VERSION
 
       - name: Download blazium-cli and crash reporter
         if: steps.host.outputs.ready == 'true'
@@ -159,6 +175,13 @@ jobs:
             "$PY" ci/fetch_latest_cli.py --platform linux --arch x86_64 --out export/blazium-cli
             "$PY" ci/fetch_latest_crash_reporter.py --platform linux --arch x86_64 --out export/crash_reporter
           fi
+
+      - name: Stamp version
+        if: steps.host.outputs.ready == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: python3 ci/version.py stamp "${VERSION}" || python ci/version.py stamp "${VERSION}"
 
       - name: Export
         if: steps.host.outputs.ready == 'true'
@@ -186,8 +209,10 @@ jobs:
 
   package-windows:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: export
+    needs: [export, version]
     runs-on: windows-2022
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -214,8 +239,8 @@ jobs:
         shell: powershell
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          & $iscc "/DMyAppVersion=0.1.0" "packaging\windows\blazium-games.iss"
-          if (-not (Test-Path "packaging\windows\Output\BlaziumLauncher-Setup-0.1.0.exe")) { exit 1 }
+          & $iscc "/DMyAppVersion=$env:VERSION" "packaging\windows\blazium-games.iss"
+          if (-not (Test-Path "packaging\windows\Output\BlaziumLauncher-Setup-$env:VERSION.exe")) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer-unsigned
@@ -227,9 +252,11 @@ jobs:
   # and uploads the artifact the release job reads. It is the job that waits for approval.
   sign-windows:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: package-windows
+    needs: [package-windows, version]
     runs-on: ubuntu-latest
     environment: production
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -268,21 +295,21 @@ jobs:
           password: ${{ secrets.ES_PASSWORD }}
           credential_id: ${{ secrets.CREDENTIAL_ID }}
           totp_secret: ${{ secrets.ES_TOTP_SECRET }}
-          file_path: unsigned/BlaziumLauncher-Setup-0.1.0.exe
+          file_path: unsigned/BlaziumLauncher-Setup-${{ needs.version.outputs.version }}.exe
           output_path: signed
           environment_name: PROD
       - name: Record templates provenance
         run: |
           set -euo pipefail
-          test -s signed/BlaziumLauncher-Setup-0.1.0.exe
+          test -s "signed/BlaziumLauncher-Setup-${VERSION}.exe"
           mkdir -p out
-          cp signed/BlaziumLauncher-Setup-0.1.0.exe out/
+          cp "signed/BlaziumLauncher-Setup-${VERSION}.exe" out/
           python3 ci/templates_pin.py record --file export/BlaziumLauncher.exe \
             --editor blazium.windows.editor.x86_64.exe \
             --template blazium.windows.template_release.x86_64.exe \
             --template-alt blazium.windows.template_release.x86_64.blazium.exe \
             --out out/engine-provenance-windows.json \
-            out/BlaziumLauncher-Setup-0.1.0.exe
+            "out/BlaziumLauncher-Setup-${VERSION}.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer
@@ -291,7 +318,7 @@ jobs:
             out/engine-provenance-windows.json
   package-linux:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: export
+    needs: [export, version]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
@@ -307,7 +334,7 @@ jobs:
       - name: Build deb
         if: steps.linux-export.outcome == 'success'
         env:
-          VERSION: "0.1.0"
+          VERSION: ${{ needs.version.outputs.version }}
           SOURCE_DIR: ${{ github.workspace }}/export
           NFPM_ARCH: amd64
         run: |
@@ -346,14 +373,14 @@ jobs:
           fi
           umask 077
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
-          gpg --detach-sign --armor "dist/blazium-games_0.1.0_amd64.deb"
+          gpg --detach-sign --armor "dist/blazium-games_${VERSION}_amd64.deb"
       - name: Record templates provenance
         if: steps.linux-export.outcome == 'success'
         run: |
           set -euo pipefail
-          installers=(dist/blazium-games_0.1.0_amd64.deb)
-          if [ -f dist/blazium-games_0.1.0_amd64.deb.asc ]; then
-            installers+=(dist/blazium-games_0.1.0_amd64.deb.asc)
+          installers=(dist/blazium-games_${VERSION}_amd64.deb)
+          if [ -f dist/blazium-games_${VERSION}_amd64.deb.asc ]; then
+            installers+=(dist/blazium-games_${VERSION}_amd64.deb.asc)
           fi
           python3 ci/templates_pin.py record --file export/BlaziumLauncher \
             --editor blazium.linuxbsd.editor.x86_64 \
@@ -368,8 +395,11 @@ jobs:
 
   release:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [sign-windows, package-linux]
+    needs: [sign-windows, package-linux, version]
     runs-on: ubuntu-latest
+    concurrency:
+      group: launcher-release
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -382,6 +412,7 @@ jobs:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           python3 ci/templates_pin.py check-release --dist dist
@@ -390,19 +421,19 @@ jobs:
             echo "No installers were produced."
             exit 1
           fi
-          tag="launcher-${GITHUB_SHA::12}"
+          tag="launcher-v${VERSION}"
           export TAG="$tag"
           python3 - << 'PY'
           import datetime, hashlib, json, os
           from pathlib import Path
           dist = Path("dist")
-          version = "0.1.0"
+          version = os.environ["VERSION"]
           tag = os.environ["TAG"]
           repo = os.environ["GITHUB_REPOSITORY"]
           base = f"https://github.com/{repo}/releases/download/{tag}"
           mapping = [
-              ("BlaziumLauncher-Setup-0.1.0.exe", "windows", "x86_64"),
-              ("blazium-games_0.1.0_amd64.deb", "linux", "x86_64"),
+              (f"BlaziumLauncher-Setup-{version}.exe", "windows", "x86_64"),
+              (f"blazium-games_{version}_amd64.deb", "linux", "x86_64"),
           ]
           downloads = []
           for name, platform, arch in mapping:

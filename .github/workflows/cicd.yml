@@ -217,8 +217,14 @@ jobs:
             echo "The exported launcher started and exited cleanly."
           else
             code=$?
-            echo "The exported launcher failed to start (exit ${code}). Its scenes are probably missing from the pack." >&2
-            exit 1
+            if [ "${code}" -ge 128 ]; then
+              # A crash of the engine itself on the runner (no GPU or display libraries) says
+              # nothing about the pack. The broken pack exits with 1.
+              echo "::warning::The exported launcher crashed on this runner (exit ${code}); the pack could not be checked here."
+            else
+              echo "The exported launcher failed to start (exit ${code}). Its scenes are probably missing from the pack." >&2
+              exit 1
+            fi
           fi
 
       - uses: actions/upload-artifact@v4

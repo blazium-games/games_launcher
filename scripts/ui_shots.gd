@@ -123,7 +123,7 @@ func _run() -> void:
 	_save("topup")
 	shell.show_page("library")
 	await _settle()
-	confirm.ask("preview", "Uninstall?", "Harbor (sample) will be removed from this computer.", func () -> void:
+	confirm.ask("uninstall", "Uninstall?", "Harbor (sample) will be removed from this computer.", func () -> void:
 		pass)
 	await _settle()
 	_save("confirm")

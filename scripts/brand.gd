@@ -31,6 +31,8 @@ static var _theme: Theme
 static var _regular: Font
 static var _semibold: Font
 static var _icon_set := false
+static var _glow: Texture2D
+static var _covers: Dictionary = {}
 
 
 static func theme() -> Theme:
@@ -83,7 +85,7 @@ static func button(text: String, variation: String = "Button") -> Button:
 		control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		control.custom_minimum_size = Vector2(260, 72)
 	else:
-		control.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		control.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 		var width := maxi(96, text.length() * 8 + 28)
 		control.custom_minimum_size = Vector2(width, 40)
 	return control
@@ -94,6 +96,100 @@ static func panel() -> PanelContainer:
 	control.theme_type_variation = "Card"
 	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	return control
+
+
+static func hover_card() -> PanelContainer:
+	var control := panel()
+	var normal := _flat(FIELD, 16, LINE, 0, 0)
+	var hover := _flat(FIELD_HOVER, 16, Color(0.6862745, 0.2509804, 0.8745098, 0.7), 0, 0)
+	hover.shadow_color = Color(0.6862745, 0.2509804, 0.8745098, 0.28)
+	hover.shadow_size = 18
+	hover.shadow_offset = Vector2(0, 8)
+	control.add_theme_stylebox_override("panel", normal)
+	control.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	control.focus_mode = Control.FOCUS_ALL
+	control.mouse_entered.connect(func () -> void:
+		control.add_theme_stylebox_override("panel", hover)
+	)
+	control.mouse_exited.connect(func () -> void:
+		control.add_theme_stylebox_override("panel", normal)
+	)
+	control.focus_entered.connect(func () -> void:
+		control.add_theme_stylebox_override("panel", hover)
+	)
+	control.focus_exited.connect(func () -> void:
+		if not control.is_hovered():
+			control.add_theme_stylebox_override("panel", normal)
+	)
+	return control
+
+
+static func cover(title: String, height: int) -> Control:
+	var root := Control.new()
+	root.custom_minimum_size = Vector2(0, height)
+	root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var art := TextureRect.new()
+	art.set_anchors_preset(Control.PRESET_FULL_RECT)
+	art.texture = _cover_texture(title, 480, maxi(height, 120))
+	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	art.stretch_mode = TextureRect.STRETCH_SCALE
+	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(art)
+	var letter := Label.new()
+	letter.text = _initial(title)
+	letter.set_anchors_preset(Control.PRESET_CENTER)
+	letter.offset_left = -40
+	letter.offset_top = -36
+	letter.offset_right = 40
+	letter.offset_bottom = 28
+	letter.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	letter.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	letter.add_theme_font_override("font", _semibold if _semibold != null else _regular)
+	letter.add_theme_font_size_override("font_size", mini(64, int(height * 0.42)))
+	letter.add_theme_color_override("font_color", Color(1, 1, 1, 0.92))
+	letter.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(letter)
+	return root
+
+
+static func status_pill(text: String, tone: String) -> PanelContainer:
+	var pill := PanelContainer.new()
+	pill.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	var bg := Color(1, 1, 1, 0.06)
+	var fg := MUTED
+	if tone == "accent":
+		bg = Color(0.6862745, 0.2509804, 0.8745098, 0.18)
+		fg = ACCENT_HI
+	elif tone == "ok":
+		bg = Color(0.35, 0.72, 0.48, 0.16)
+		fg = Color("b7ebc8")
+	var box := _flat(bg, 999, Color(0, 0, 0, 0), 10, 3)
+	pill.add_theme_stylebox_override("panel", box)
+	var label := Label.new()
+	label.text = text
+	label.add_theme_font_size_override("font_size", 12)
+	label.add_theme_color_override("font_color", fg)
+	if _semibold != null:
+		label.add_theme_font_override("font", _semibold)
+	pill.add_child(label)
+	return pill
+
+
+static func glow_texture() -> Texture2D:
+	if _glow != null:
+		return _glow
+	var size := 512
+	var image := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	var mid := float(size) * 0.5
+	for y in size:
+		for x in size:
+			var dist := Vector2(float(x) + 0.5, float(y) + 0.5).distance_to(Vector2(mid, mid)) / mid
+			var alpha := clampf(1.0 - dist, 0.0, 1.0)
+			alpha = alpha * alpha
+			image.set_pixel(x, y, Color(0.6862745, 0.2509804, 0.8745098, alpha * 0.62))
+	_glow = ImageTexture.create_from_image(image)
+	return _glow
 
 
 static func label(text: String, variation: String = "Body") -> Label:
@@ -146,6 +242,7 @@ static func _buttons(built: Theme) -> void:
 	_button_kind(built, "Button", Color(0, 0, 0, 0), WASH, Color(0.6862745, 0.2509804, 0.8745098, 0.22), LINE_STRONG, TEXT, MUTED)
 	_button_kind(built, "PrimaryButton", ACCENT, ACCENT_HOVER, ACCENT_PRESSED, Color(0, 0, 0, 0), WHITE, Color(1, 1, 1, 0.72))
 	_button_kind(built, "DangerButton", DANGER, DANGER_HOVER, DANGER_PRESSED, Color(0, 0, 0, 0), WHITE, Color(1, 1, 1, 0.72))
+	_button_kind(built, "QuietButton", Color(0, 0, 0, 0), Color(1, 1, 1, 0.06), Color(1, 1, 1, 0.1), Color(0, 0, 0, 0), MUTED, MUTED)
 	var nav := _flat(Color(0, 0, 0, 0), 0, Color(0, 0, 0, 0), 12, 8)
 	var nav_hover := _flat(Color(1, 1, 1, 0.04), 8, Color(0, 0, 0, 0), 12, 8)
 	var nav_on := _flat(Color(0, 0, 0, 0), 0, ACCENT_HI, 12, 8)
@@ -324,6 +421,52 @@ static func _focus_copy(base: StyleBoxFlat) -> StyleBoxFlat:
 	box.expand_margin_top = 1
 	box.expand_margin_bottom = 1
 	return box
+
+
+static func _initial(title: String) -> String:
+	var trimmed := title.strip_edges()
+	if trimmed.is_empty():
+		return ""
+	return trimmed.substr(0, 1).to_upper()
+
+
+static func _inside_round(x: int, y: int, w: int, h: int, radius: int) -> bool:
+	if x >= radius and x < w - radius:
+		return true
+	if y >= radius and y < h - radius:
+		return true
+	var cx := radius if x < radius else w - radius - 1
+	var cy := radius if y < radius else h - radius - 1
+	return Vector2(x, y).distance_to(Vector2(cx, cy)) <= float(radius)
+
+
+static func _cover_texture(title: String, w: int, h: int) -> Texture2D:
+	var key := "%s:%d:%d" % [title, w, h]
+	if _covers.has(key):
+		return _covers[key]
+	var image := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	var shift := absi(title.hash()) % 16
+	var hue := 0.74 + float(shift) / 200.0
+	var bright := Color.from_hsv(hue, 0.62, 0.55)
+	var dark := Color.from_hsv(hue, 0.45, 0.10)
+	var radius := 18
+	for y in h:
+		for x in w:
+			if not _inside_round(x, y, w, h, radius):
+				image.set_pixel(x, y, Color(0, 0, 0, 0))
+				continue
+			var across := float(x) / float(maxi(w - 1, 1))
+			var down := float(y) / float(maxi(h - 1, 1))
+			var mix := clampf(across * 0.45 + down * 0.7, 0.0, 1.0)
+			var color := bright.lerp(dark, mix)
+			var dx := across - 0.18
+			var dy := down - 0.12
+			var glow := clampf(1.0 - sqrt(dx * dx + dy * dy) * 1.7, 0.0, 1.0)
+			color = color.lerp(Color.from_hsv(hue, 0.35, 0.82), glow * 0.5)
+			image.set_pixel(x, y, color)
+	var texture := ImageTexture.create_from_image(image)
+	_covers[key] = texture
+	return texture
 
 
 static func _font(path: String) -> FontFile:

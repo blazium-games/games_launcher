@@ -16,6 +16,7 @@ var _nonce: int = 0
 
 
 var _dim: ColorRect
+var _yes: Button
 
 
 func _ready() -> void:
@@ -53,10 +54,10 @@ func _ready() -> void:
 	row.add_child(spacer)
 	var no := Brand.button("Cancel")
 	no.pressed.connect(_cancel)
-	var yes := Brand.button("Confirm", "PrimaryButton")
-	yes.pressed.connect(_accept)
+	_yes = Brand.button("Confirm", "PrimaryButton")
+	_yes.pressed.connect(_accept)
 	row.add_child(no)
-	row.add_child(yes)
+	row.add_child(_yes)
 	box.add_child(row)
 
 
@@ -68,6 +69,8 @@ func ask(id: String, title: String, body: String, action: Callable) -> Dictionar
 	_action = action
 	_title.text = title
 	_body.text = body
+	if _yes != null:
+		_yes.theme_type_variation = "DangerButton" if id == "uninstall" else "PrimaryButton"
 	_panel.visible = true
 	if _dim != null:
 		_dim.visible = true

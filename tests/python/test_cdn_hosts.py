@@ -12,6 +12,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "ci"))
 
@@ -31,7 +33,7 @@ def test_both_blazium_cdns_are_allowed_and_nothing_else():
 
 
 def test_games_cdn_downloads_pass_the_pin():
-    assert pinned_url(f"https://{GAMES_CDN}/launcher/windows/0.2.5/BlaziumLauncher-Setup-0.2.5.exe")
+    assert pinned_url(f"https://{GAMES_CDN}/launcher/0.2.5/BlaziumLauncher-Setup-0.2.5.exe")
     assert pinned_url(f"https://{GAMES_CDN}/tools/chauffeur/windows-amd64/0.1.19/archive/default")
 
 
@@ -68,3 +70,20 @@ def test_hub_installer_stays_on_the_engine_cdn():
     script = _read("packaging/windows/select_hub.ps1")
     assert '$PinnedHost = "cdn.blazium.app"' in script
     assert "cdn.blazium.online" not in script
+
+
+def test_release_publishes_the_launcher_to_the_games_cdn_last():
+    yaml = pytest.importorskip("yaml")
+    wf = yaml.safe_load(_read(".github/workflows/cicd.yml"))
+    release = wf["jobs"]["release"]
+    # The Spaces keys are production secrets, so the release job waits for the production approval.
+    assert release["environment"] == "production"
+    step = next(s for s in release["steps"] if s.get("name") == "Publish to the games CDN")
+    script = step["run"]
+    # Installers upload before the catalog, so a player never reads a catalog with missing files.
+    assert script.index('launcher/${VERSION}/${name}') < script.index("launcher/launcher.json")
+    assert "--acl public-read" in script
+    assert '--cache-control "no-cache"' in script
+    # The copy on the CDN points at the CDN. The GitHub release keeps its own catalog.
+    assert "https://cdn.blazium.online/launcher/" in script
+    assert "releases/download/" in _read(".github/workflows/cicd.yml")

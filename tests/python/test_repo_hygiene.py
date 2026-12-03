@@ -58,9 +58,6 @@ def test_env_example_has_no_values_and_no_unused_names():
             continue
         name, value = raw.split("=", 1)
         assert value == "", f"env.example must not hold a value for {name}"
-    for unused in ("DO_ACCESS_KEY", "DO_SECRET_KEY", "DO_SPACE_NAME", "DO_SPACE_REGION"):
-        assert unused not in text
-
 
 def test_gitignore_covers_local_and_build_files():
     text = (ROOT / ".gitignore").read_text(encoding="utf-8")

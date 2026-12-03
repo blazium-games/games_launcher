@@ -501,6 +501,8 @@ jobs:
   release:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [sign-windows, package-linux, version]
+    # The Spaces keys live in production, so this job waits for the same approval as signing.
+    environment: production
     runs-on: ubuntu-latest
     concurrency:
       group: launcher-release
@@ -575,5 +577,57 @@ jobs:
           else
             gh release create "$tag" "${files[@]}" --repo "${GITHUB_REPOSITORY}" --title "Blazium Games launcher" --notes "Installer artifacts for ${GITHUB_SHA}."
           fi
+      - name: Publish to the games CDN
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SECRET_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
+          AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
+          DO_SPACE_NAME: ${{ secrets.DO_SPACE_NAME }}
+          DO_SPACE_REGION: ${{ secrets.DO_SPACE_REGION }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -n "$AWS_ACCESS_KEY_ID"
+          test -n "$AWS_SECRET_ACCESS_KEY"
+          test -n "$DO_SPACE_NAME"
+          test -n "$DO_SPACE_REGION"
+          endpoint="https://${DO_SPACE_REGION}.digitaloceanspaces.com"
+          # The GitHub release keeps dist/launcher.json, which points at GitHub. The CDN copy
+          # points each installer at cdn.blazium.online, so the GitHub fallback keeps working.
+          python3 - << 'PY'
+          import json, os
+          from pathlib import Path
+          version = os.environ["VERSION"]
+          base = f"https://cdn.blazium.online/launcher/{version}"
+          doc = json.loads(Path("dist/launcher.json").read_text(encoding="utf-8"))
+          for item in doc["versions"][version]["downloads"]:
+              item["download_url"] = f"{base}/{item['filename']}"
+          Path("dist/launcher-cdn.json").write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+          PY
+          mapfile -t names < <(python3 -c 'import json, os; v = os.environ["VERSION"]; d = json.load(open("dist/launcher.json")); [print(i["filename"]) for i in d["versions"][v]["downloads"]]')
+          if [ ${#names[@]} -eq 0 ]; then
+            echo "No installers are listed for the CDN."
+            exit 1
+          fi
+          # Installers first, catalog last: a client never reads a catalog whose files are missing.
+          for name in "${names[@]}"; do
+            test -f "dist/${name}"
+            aws s3 cp "dist/${name}" "s3://${DO_SPACE_NAME}/launcher/${VERSION}/${name}" \
+              --endpoint-url "$endpoint" --acl public-read \
+              --cache-control "public, max-age=31536000, immutable"
+          done
+          aws s3 cp dist/launcher-cdn.json "s3://${DO_SPACE_NAME}/launcher/launcher.json" \
+            --endpoint-url "$endpoint" --acl public-read \
+            --cache-control "no-cache" --content-type application/json
+          # Read back what a player will download and compare it with the local file.
+          for name in "${names[@]}"; do
+            expected="$(sha256sum "dist/${name}" | cut -d' ' -f1)"
+            got="$(curl -fsSL "https://cdn.blazium.online/launcher/${VERSION}/${name}" | sha256sum | cut -d' ' -f1)"
+            test "$expected" = "$got"
+          done
+          curl -fsSL "https://cdn.blazium.online/launcher/launcher.json" \
+            | python3 -c 'import json, os, sys; sys.exit(0 if json.load(sys.stdin)["latest"] == os.environ["VERSION"] else 1)'
       - name: Publish download files
         run: echo "Publish skipped. The release already has the files."

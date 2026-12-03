@@ -19,6 +19,9 @@ import urllib.request
 from pathlib import Path
 
 ALLOWED_HOST = "cdn.blazium.app"
+# PowerShell -like (used below and in packaging/windows/select_hub.ps1) ignores case, so this
+# matches "Divine Games, Inc." as well. The SDK's blazium_signer_is_blazium() ignores ASCII
+# case too. Pin the exact spelling here once the code-signing certificate subject is confirmed.
 PUBLISHER_SUBJECT = 'CN="Divine Games, inc."'
 MAX_SIGNATURE_BYTES = 64 * 1024
 

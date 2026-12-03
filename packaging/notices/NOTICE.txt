@@ -1,0 +1,22 @@
+BlaziumLauncher notices
+
+Launcher source and scripts
+  Copyright (c) 2026 Blazium Games. MIT License. See LAUNCHER_LICENSE.txt.
+
+Engine inside BlaziumLauncher
+  BlaziumLauncher.exe and BlaziumLauncher are exported with a Blazium engine export template.
+  The engine is MIT licensed. See ENGINE_LICENSE.txt.
+  The engine includes third-party components under their own licenses. They are listed in
+  ENGINE_COPYRIGHT.txt.
+
+Blazium host module
+  The export template also contains the Blazium host module (the code that talks to the
+  Blazium Games service and to games over the local pipe). It is not open source. It is part
+  of the BlaziumLauncher binary and is covered by the terms you accepted with the installer.
+
+Bundled tools
+  chauffeur, blazium-cli and crash_reporter are separate Blazium Games programs that are
+  installed next to the launcher. They keep their own licenses.
+
+The ENGINE_* files are copied from the Blazium engine source tree that the pinned export
+templates are built from (see ci/templates.lock.json). Refresh them when the pin changes.

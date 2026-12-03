@@ -55,6 +55,11 @@ Source: "{#MyAppSourceDir}\chauffeur.exe"; DestDir: "{autopf}\Blazium"; Flags: i
 Source: "{#MyAppSourceDir}\blazium-cli.exe"; DestDir: "{autopf}\Blazium"; Flags: ignoreversion onlyifdoesntexist uninsneveruninstall
 Source: "{#MyAppSourceDir}\blazium-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "games.cmd"; DestDir: "{autopf}\Blazium"; Flags: ignoreversion uninsneveruninstall
+; License texts. The launcher is MIT. The engine in BlaziumLauncher.exe is MIT with third-party notices.
+Source: "..\..\LICENSE"; DestDir: "{app}\licenses"; DestName: "LAUNCHER_LICENSE.txt"; Flags: ignoreversion
+Source: "..\notices\NOTICE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\notices\ENGINE_LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\notices\ENGINE_COPYRIGHT.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 ; {app} can be any folder passed with /DIR. The elevated setup runs this script,
 ; so it goes to {tmp}, which only administrators can write to.
 Source: "select_hub.ps1"; DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall

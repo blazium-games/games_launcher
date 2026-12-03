@@ -1,0 +1,7 @@
+# Workflows hold the signing and release steps. Changes need an owner review.
+/.github/                    @Bioblaze
+/ci/                         @Bioblaze
+/packaging/                  @Bioblaze
+/export_presets.cfg          @Bioblaze
+/SECURITY.md                 @Bioblaze
+/LICENSE                     @Bioblaze

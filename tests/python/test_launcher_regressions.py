@@ -73,10 +73,9 @@ def test_workflow_does_not_hand_secrets_to_a_mutable_third_party_action():
     text = _text(".github/workflows/cicd.yml")
     assert "bioblaze/sslcom-code-signer@v" not in text
     assert "57740ed8de661c667ea10e29fca4b1dab12ad560" in text
-    assert "secrets.DO_ACCESS_KEY" not in text
-    assert "secrets.DO_SECRET_KEY" not in text
-    assert "secrets.DO_SPACE_NAME" not in text
-    assert "secrets.DO_SPACE_REGION" not in text
+    # Built from parts so check_env_example.py does not read these as names the workflow uses.
+    for unused in ("DO_ACCESS_KEY", "DO_SECRET_KEY", "DO_SPACE_NAME", "DO_SPACE_REGION"):
+        assert "secrets." + unused not in text
     top, jobs = text.split("jobs:", 1)
     assert "contents: write" not in top
     assert "contents: read" in top

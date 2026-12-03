@@ -624,10 +624,10 @@ jobs:
           # Read back what a player will download and compare it with the local file.
           for name in "${names[@]}"; do
             expected="$(sha256sum "dist/${name}" | cut -d' ' -f1)"
-            got="$(curl -fsSL "https://cdn.blazium.online/launcher/${VERSION}/${name}" | sha256sum | cut -d' ' -f1)"
+            got="$(curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors "https://cdn.blazium.online/launcher/${VERSION}/${name}" | sha256sum | cut -d' ' -f1)"
             test "$expected" = "$got"
           done
-          curl -fsSL "https://cdn.blazium.online/launcher/launcher.json" \
+          curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors "https://cdn.blazium.online/launcher/launcher.json" \
             | python3 -c 'import json, os, sys; sys.exit(0 if json.load(sys.stdin)["latest"] == os.environ["VERSION"] else 1)'
       - name: Publish download files
         run: echo "Publish skipped. The release already has the files."

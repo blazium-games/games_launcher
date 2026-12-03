@@ -201,15 +201,101 @@ jobs:
             --preset '${{ matrix.preset }}' --out '${{ matrix.out }}'
           test -f "${{ matrix.out }}"
 
+      # Start the exported launcher the way a user's machine does. This is what was missing
+      # when 0.2.1 shipped a launcher that exited with "Cannot open file res://scenes/boot.tscn".
+      # The engine reads files from the working directory when the pack lacks them, so the
+      # check runs from an empty folder, with an empty profile, and with no display.
+      - name: Smoke test the exported launcher
+        if: steps.host.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe="$(pwd)/${{ matrix.out }}"
+          work="$(mktemp -d)"
+          cd "$work"
+          if HOME="$work" APPDATA="$work" "$exe" --headless --ensure-launcher-remote; then
+            echo "The exported launcher started and exited cleanly."
+          else
+            code=$?
+            echo "The exported launcher failed to start (exit ${code}). Its scenes are probably missing from the pack." >&2
+            exit 1
+          fi
+
       - uses: actions/upload-artifact@v4
         if: steps.host.outputs.ready == 'true'
         with:
           name: export-${{ matrix.platform }}
           path: export/**
 
-  package-windows:
+  # The signing action is a container action, so it runs on Linux. This job signs the two
+  # Windows programs the installer carries that the engine and the CLI projects do not sign
+  # (the launcher and chauffeur). Windows then scans fewer unknown files on first start, and
+  # the installer does not sit behind an unsigned program. It waits for approval.
+  sign-binaries:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [export, version]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: export-windows
+          path: export
+      - name: Check signing secrets
+        env:
+          ES_USERNAME: ${{ secrets.ES_USERNAME }}
+          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
+          CREDENTIAL_ID: ${{ secrets.CREDENTIAL_ID }}
+          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -z "${ES_USERNAME}" ] && missing="${missing} ES_USERNAME"
+          [ -z "${ES_PASSWORD}" ] && missing="${missing} ES_PASSWORD"
+          [ -z "${CREDENTIAL_ID}" ] && missing="${missing} CREDENTIAL_ID"
+          [ -z "${ES_TOTP_SECRET}" ] && missing="${missing} ES_TOTP_SECRET"
+          if [ -n "$missing" ]; then
+            echo "Signing secrets are missing:${missing}" >&2
+            exit 1
+          fi
+      # v6. Pinned so a retagged release cannot receive the signing secrets.
+      - uses: bioblaze/sslcom-code-signer@57740ed8de661c667ea10e29fca4b1dab12ad560
+        with:
+          command: sign
+          username: ${{ secrets.ES_USERNAME }}
+          password: ${{ secrets.ES_PASSWORD }}
+          credential_id: ${{ secrets.CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ES_TOTP_SECRET }}
+          file_path: export/BlaziumLauncher.exe
+          output_path: signed
+          environment_name: PROD
+      - uses: bioblaze/sslcom-code-signer@57740ed8de661c667ea10e29fca4b1dab12ad560
+        with:
+          command: sign
+          username: ${{ secrets.ES_USERNAME }}
+          password: ${{ secrets.ES_PASSWORD }}
+          credential_id: ${{ secrets.CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ES_TOTP_SECRET }}
+          file_path: export/chauffeur.exe
+          output_path: signed
+          environment_name: PROD
+      - name: Check the signed files
+        run: |
+          set -euo pipefail
+          test -s signed/BlaziumLauncher.exe
+          test -s signed/chauffeur.exe
+          # Signing appends to the file, so a signed program is larger than the unsigned one.
+          test "$(stat -c %s signed/BlaziumLauncher.exe)" -gt "$(stat -c %s export/BlaziumLauncher.exe)"
+          test "$(stat -c %s signed/chauffeur.exe)" -gt "$(stat -c %s export/chauffeur.exe)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-signed-binaries
+          path: signed/*.exe
+          if-no-files-found: error
+
+  package-windows:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [export, sign-binaries, version]
     runs-on: windows-2022
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -219,9 +305,6 @@ jobs:
         with:
           name: export-windows
           path: export
-      - name: Inno Setup
-        shell: powershell
-        run: choco install innosetup -y --no-progress
       - name: Verify templates export
         shell: bash
         run: |
@@ -235,6 +318,20 @@ jobs:
             --editor blazium.windows.editor.x86_64.exe \
             --template blazium.windows.template_release.x86_64.exe \
             --template-alt blazium.windows.template_release.x86_64.blazium.exe
+      # The check above ran on the unsigned export. The installer carries the signed copies.
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-signed-binaries
+          path: signed
+      - name: Use the signed programs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp signed/BlaziumLauncher.exe export/BlaziumLauncher.exe
+          cp signed/chauffeur.exe export/chauffeur.exe
+      - name: Inno Setup
+        shell: powershell
+        run: choco install innosetup -y --no-progress
       - name: Compile installer
         shell: powershell
         run: |

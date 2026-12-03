@@ -599,8 +599,8 @@ func _quote_actions(uid: String, kind: String, amount: int, title: String, detai
 		if cents == 0:
 			_status.text = "Wallet balance already covers this total"
 			return
-		var detail := "%s %s" % [Session.purchase_confirm_text(total, "This opens the live Checkout page."), Session.card_checkout_text(cents)]
-		Confirm.ask("top_up", title, detail, func () -> void:
+		var card_detail := "%s %s" % [Session.purchase_confirm_text(total, "This opens the live Checkout page."), Session.card_checkout_text(cents)]
+		Confirm.ask("top_up", title, card_detail, func () -> void:
 			var created := Session.create_top_up(cents)
 			var url := str(created.get("checkout_url", ""))
 			if url.is_empty():

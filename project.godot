@@ -24,6 +24,13 @@ run/main_scene="res://scenes/boot.tscn"
 config/features=PackedStringArray("4.3", "GL Compatibility")
 run/low_processor_mode=true
 
+[obfuscation]
+
+; The launcher is MIT and open. With this on (the engine default) and no obfuscation
+; identity on the build machine, the export renames the scenes and drops the manifest,
+; and the installed launcher exits with "Cannot open file res://scenes/boot.tscn".
+enabled=false
+
 [autoload]
 
 External="*res://scripts/external.gd"

@@ -7,8 +7,17 @@
 ; /NOCLI does not register blazium://. That is how BlaziumHub installs this app
 ; without replacing its own handler.
 ; /INSTALLHUB downloads BlaziumHub from https://cdn.blazium.app/hub/hub.json.
-; This setup runs elevated, so it only starts a hub setup that select_hub.ps1
-; downloaded into {tmp} and checked.
+; This setup runs elevated, so it only starts a hub setup that was downloaded into
+; {tmp} against a pinned sha256 and then checked by select_hub.ps1.
+;
+; The wizard always says what it is doing. The Hub download has its own page with a
+; progress bar and a Cancel button, every later step sets the status line, and the
+; last page lists what was installed and what was skipped. Nothing waits on a hidden
+; process: the launcher is started with no wait after the install.
+;
+; Exit codes (Inno Setup's): 0 installed, 5 cancelled by the user, 8 a silent
+; /INSTALLHUB could not download or verify the Hub, so nothing was installed.
+; A silent Hub setup that fails after the files were copied is only logged. Use /LOG.
 
 #define MyAppName "BlaziumLauncher"
 #ifndef MyAppVersion
@@ -70,6 +79,9 @@ Type: files; Name: "{app}\select_hub.ps1"
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+
 [Code]
 const
   EnvironmentKey = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment';
@@ -78,6 +90,9 @@ const
 var
   SkipProtocol: Boolean;
   CliWasPresent: Boolean;
+  HubParam: Boolean;
+  HubPage: TDownloadWizardPage;
+  HubSetupPath, HubVersion, HubSummary: String;
 
 function SharedRoot: String;
 begin
@@ -196,56 +211,175 @@ begin
   SuppressibleMsgBox('BlaziumHub could not be installed. ' + Detail, mbError, MB_OK, IDOK);
 end;
 
-function HubSetupFromManifest: String;
+function HubInstalledIn(Root: String): Boolean;
+begin
+  Result := FileExists(AddBackslash(Root) + 'Hub\BlaziumHub.exe') or
+            FileExists(AddBackslash(Root) + 'Engine\BlaziumHub.exe');
+end;
+
+procedure SetStatus(const Line: String);
+begin
+  Log(Line);
+  WizardForm.StatusLabel.Caption := Line;
+  WizardForm.FilenameLabel.Caption := '';
+  WizardForm.Update;
+end;
+
+function OnHubProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
+begin
+  if ProgressMax > 0 then
+    HubPage.SetText('Downloading BlaziumHub ' + HubVersion + '. Please keep this window open.',
+      IntToStr(Progress div 1048576) + ' MB of ' + IntToStr(ProgressMax div 1048576) + ' MB. Select Cancel to skip it.')
+  else
+    HubPage.SetText('Downloading BlaziumHub ' + HubVersion + '. Please keep this window open.',
+      IntToStr(Progress div 1048576) + ' MB downloaded. Select Cancel to skip it.');
+  Result := True;
+end;
+
+// Runs select_hub.ps1 for one phase. The call pumps messages, so the wizard stays alive.
+function RunHubScript(const Phase, Extra: String): Boolean;
 var
-  SetupPath, VersionPath, FloorPath, ScriptPath: String;
   ResultCode: Integer;
 begin
-  Result := '';
+  Result := Exec('powershell.exe',
+    '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\select_hub.ps1') + '" -Phase ' + Phase +
+    ' -OutFile "' + ExpandConstant('{tmp}\BlaziumHub-Setup.exe') + '"' +
+    ' -VersionFile "' + ExpandConstant('{tmp}\hub.version') + '"' +
+    ' -FloorFile "' + AddBackslash(SharedRoot) + 'hub.version"' + Extra,
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+end;
+
+// One try: check the manifest, download with a progress bar, verify. Detail says what failed.
+function TryDownloadHub(var Detail: String): Boolean;
+var
+  Plan: TStringList;
+  PlanPath, SetupPath, Url, Sha: String;
+begin
+  Result := False;
+  Detail := '';
+  PlanPath := ExpandConstant('{tmp}\hub-plan.txt');
   SetupPath := ExpandConstant('{tmp}\BlaziumHub-Setup.exe');
-  VersionPath := ExpandConstant('{tmp}\hub.version');
-  FloorPath := ExpandConstant('{autopf}\Blazium\hub.version');
-  ScriptPath := ExpandConstant('{tmp}\select_hub.ps1');
-  if not FileExists(ScriptPath) then
+  DeleteFile(PlanPath);
+  DeleteFile(SetupPath);
+  if not FileExists(ExpandConstant('{tmp}\select_hub.ps1')) then
   begin
-    Log('select_hub.ps1 is missing');
+    Detail := 'select_hub.ps1 is missing from this setup.';
     exit;
   end;
-  if not Exec('powershell.exe',
-    '-NoProfile -ExecutionPolicy Bypass -File "' + ScriptPath + '" -OutFile "' + SetupPath + '" -VersionFile "' + VersionPath + '" -FloorFile "' + FloorPath + '"',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-    exit;
-  if (ResultCode = 0) and FileExists(SetupPath) then
-    Result := SetupPath;
+
+  HubPage.Clear;
+  HubPage.SetText('Checking the latest BlaziumHub release.', 'Contacting cdn.blazium.app. This takes a few seconds.');
+  HubPage.ProgressBar.Style := npbstMarquee;
+  HubPage.Show;
+  try
+    if not RunHubScript('Plan', ' -PlanFile "' + PlanPath + '"') or not FileExists(PlanPath) then
+    begin
+      Detail := 'The BlaziumHub release information could not be read or did not pass the safety checks.';
+      exit;
+    end;
+    Plan := TStringList.Create;
+    try
+      Plan.LoadFromFile(PlanPath);
+      if Plan.Count < 3 then
+      begin
+        Detail := 'The BlaziumHub release information was incomplete.';
+        exit;
+      end;
+      HubVersion := Trim(Plan[0]);
+      Url := Trim(Plan[1]);
+      Sha := Trim(Plan[2]);
+    finally
+      Plan.Free;
+    end;
+
+    HubPage.Clear;
+    HubPage.ProgressBar.Style := npbstNormal;
+    HubPage.Add(Url, 'BlaziumHub-Setup.exe', Sha);
+    HubPage.SetText('Downloading BlaziumHub ' + HubVersion + '. Please keep this window open.', 'Starting the download.');
+    try
+      HubPage.Download;
+    except
+      if HubPage.AbortedByUser then
+        Detail := 'The download was cancelled.'
+      else
+        Detail := 'The download failed: ' + GetExceptionMessage;
+      exit;
+    end;
+
+    HubPage.SetText('Checking the BlaziumHub download.', 'Verifying the publisher signature.');
+    HubPage.ProgressBar.Style := npbstMarquee;
+    if not RunHubScript('Verify', ' -Sha256 "' + Sha + '" -Version "' + HubVersion + '"') then
+    begin
+      Detail := 'The download did not pass the publisher and checksum checks.';
+      exit;
+    end;
+    Result := True;
+  finally
+    HubPage.Hide;
+  end;
+end;
+
+// Retry or skip. Returns True when HubSetupPath is ready.
+function PrepareHub(var Detail: String): Boolean;
+var
+  Again: Boolean;
+begin
+  Result := False;
+  repeat
+    Again := False;
+    if TryDownloadHub(Detail) then
+    begin
+      Result := True;
+      HubSetupPath := ExpandConstant('{tmp}\BlaziumHub-Setup.exe');
+    end
+    else
+    begin
+      Log('BlaziumHub download failed: ' + Detail);
+      if not WizardSilent and (Pos('cancelled', Detail) = 0) then
+        Again := SuppressibleMsgBox('BlaziumHub could not be downloaded.' + #13#10#13#10 + Detail + #13#10#13#10 +
+          'Select Retry to try again, or Cancel to install the launcher without BlaziumHub.',
+          mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
+    end;
+  until not Again;
 end;
 
 procedure InstallHubNow;
 var
-  Setup, Args, VersionPath, FloorPath: String;
+  Args: String;
   ResultCode: Integer;
 begin
-  Setup := HubSetupFromManifest;
-  if (Setup = '') or not FileExists(Setup) then
+  if (HubSetupPath = '') or not FileExists(HubSetupPath) then
   begin
-    NotifyHubFailure('BlaziumHub setup was not found');
+    HubSummary := 'BlaziumHub was not installed.';
     exit;
   end;
+  SetStatus('Installing BlaziumHub ' + HubVersion + '. This can take a minute. Please do not close this window.');
+  WizardForm.ProgressGauge.Style := npbstMarquee;
   Args := '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="' + SharedRoot + '"';
-  Log('Running BlaziumHub setup ' + Setup);
+  Log('Running BlaziumHub setup ' + HubSetupPath);
   ResultCode := 1;
-  if Exec(Setup, Args, '', SW_SHOW, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+  if Exec(HubSetupPath, Args, '', SW_SHOW, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
   begin
-    VersionPath := ExpandConstant('{tmp}\hub.version');
-    FloorPath := ExpandConstant('{autopf}\Blazium\hub.version');
-    if FileExists(VersionPath) then
-    begin
-      ForceDirectories(ExtractFilePath(FloorPath));
-      FileCopy(VersionPath, FloorPath, False);
-    end;
-  end;
-  Log('BlaziumHub setup exit=' + IntToStr(ResultCode));
-  if ResultCode <> 0 then
+    ForceDirectories(SharedRoot);
+    CopyFile(ExpandConstant('{tmp}\hub.version'), AddBackslash(SharedRoot) + 'hub.version', False);
+    HubSummary := 'BlaziumHub ' + HubVersion + ' was installed.';
+  end
+  else
+  begin
+    HubSummary := 'BlaziumHub setup failed (exit code ' + IntToStr(ResultCode) + '). It was not installed.';
     NotifyHubFailure('BlaziumHub setup exit=' + IntToStr(ResultCode));
+  end;
+  WizardForm.ProgressGauge.Style := npbstNormal;
+  Log('BlaziumHub setup exit=' + IntToStr(ResultCode));
+end;
+
+procedure InitializeWizard;
+begin
+  HubPage := CreateDownloadPage('Installing BlaziumHub',
+    'Setup is getting BlaziumHub. Please keep this window open.', @OnHubProgress);
+  HubPage.ShowBaseNameInsteadOfUrl := True;
+  if HubParam then
+    WizardSelectTasks('installhub');
 end;
 
 function InitializeSetup: Boolean;
@@ -255,6 +389,9 @@ var
 begin
   Result := True;
   SkipProtocol := False;
+  HubParam := False;
+  HubSetupPath := '';
+  HubSummary := '';
   CliWasPresent := CliAlreadyInstalled;
   for I := 1 to ParamCount do
   begin
@@ -262,7 +399,45 @@ begin
     if Arg = '/NOCLI' then
       SkipProtocol := True;
     if Arg = '/INSTALLHUB' then
-      WizardSelectTasks('installhub');
+      HubParam := True;
+  end;
+end;
+
+// Runs before any file is copied, so a failed or cancelled download changes nothing.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Detail: String;
+begin
+  Result := '';
+  if not (HubParam or WizardIsTaskSelected('installhub')) then
+    exit;
+  if PrepareHub(Detail) then
+    exit;
+  if WizardSilent then
+    Result := 'BlaziumHub could not be installed. ' + Detail
+  else
+    HubSummary := 'BlaziumHub was skipped. ' + Detail;
+end;
+
+function ProtocolSummary: String;
+begin
+  if SkipProtocol then
+    Result := 'blazium:// links are handled by another Blazium app (/NOCLI).'
+  else if CliWasPresent then
+    Result := 'blazium:// links stay with the Blazium tools that were already installed.'
+  else
+    Result := 'blazium:// links open BlaziumLauncher.';
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = wpFinished then
+  begin
+    WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10#13#10 +
+      'BlaziumLauncher {#MyAppVersion} is installed in ' + ExpandConstant('{app}') + '.' + #13#10 +
+      ProtocolSummary;
+    if HubSummary <> '' then
+      WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10 + HubSummary;
   end;
 end;
 
@@ -274,8 +449,9 @@ var
 begin
   if CurStep <> ssPostInstall then
     exit;
-  if WizardIsTaskSelected('installhub') then
+  if HubSetupPath <> '' then
     InstallHubNow;
+  SetStatus('Registering BlaziumLauncher with Windows.');
   Already := SkipProtocol or CliWasPresent;
   if not RegQueryStringValue(HKLM, EnvironmentKey, 'BLAZIUM', Existing) then
     RegWriteExpandStringValue(HKLM, EnvironmentKey, 'BLAZIUM', SharedRoot);
@@ -288,7 +464,10 @@ begin
     RegWriteStringValue(HKCR, 'blazium', 'URL Protocol', '');
     RegWriteStringValue(HKCR, 'blazium\shell\open\command', '', '"' + ExpandConstant('{app}\{#MyAppExeName}') + '" "%1"');
   end;
-  ExecAsOriginalUser(ExpandConstant('{app}\{#MyAppExeName}'), '--ensure-launcher-remote', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // No wait. The first start of an unsigned or unknown program can take a long time on a
+  // machine that scans new files, and the installer must not sit silent behind it.
+  SetStatus('Starting BlaziumLauncher once to create its local settings.');
+  ExecAsOriginalUser(ExpandConstant('{app}\{#MyAppExeName}'), '--ensure-launcher-remote', '', SW_HIDE, ewNoWait, ResultCode);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -303,7 +482,7 @@ begin
   end;
   if CurUninstallStep <> usPostUninstall then
     exit;
-  HubInstalled := FileExists(AddBackslash(SharedRoot) + 'Engine\BlaziumHub.exe');
+  HubInstalled := HubInstalledIn(SharedRoot);
   CliPath := AddBackslash(SharedRoot) + 'blazium-cli.exe';
   if not HubInstalled then
     DeleteFile(CliPath);

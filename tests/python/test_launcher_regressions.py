@@ -185,6 +185,102 @@ def test_hub_script_rejects_an_off_host_url(tmp_path: Path):
     assert not (tmp_path / "setup.exe").exists()
 
 
+def test_installer_never_waits_silently_and_shows_download_progress():
+    iss = _text("packaging/windows/blazium-games.iss")
+    # The start of the launcher after install must not block the installer.
+    start = iss.index("'--ensure-launcher-remote'")
+    call = iss[iss.rfind("ExecAsOriginalUser", 0, start) : iss.index(";", start)]
+    assert "ewNoWait" in call and "ewWaitUntilTerminated" not in call
+    # The Hub download shows its own page with a progress bar and a safe Cancel.
+    assert "CreateDownloadPage" in iss
+    assert "HubPage.Download" in iss
+    assert "OnHubProgress" in iss
+    assert "AbortedByUser" in iss
+    # Every phase sets a status line, and the last page says what happened.
+    assert iss.count("SetStatus(") >= 4
+    assert "wpFinished" in iss
+    # A tester can launch the app from the last page. Silent installs do not.
+    assert "postinstall" in iss and "skipifsilent" in iss
+    # A silent /INSTALLHUB that cannot get the Hub stops before anything is installed.
+    assert "function PrepareToInstall" in iss
+    assert "WizardSilent" in iss
+
+
+def test_hub_is_found_in_both_folder_layouts():
+    iss = _text("packaging/windows/blazium-games.iss")
+    assert "Hub\\BlaziumHub.exe" in iss
+    assert "Engine\\BlaziumHub.exe" in iss
+    assert "HubInstalledIn(SharedRoot)" in iss
+
+
+def test_hub_script_tries_the_manifest_the_cdn_serves():
+    script = _text("packaging/windows/select_hub.ps1")
+    assert "https://cdn.blazium.app/catalog/tools/hub/manifest.json" in script
+    assert "-TimeoutSec" in script
+    assert "-Phase" in script or "$Phase" in script
+
+
+def test_launcher_export_cannot_rename_or_drop_scenes():
+    # With obfuscation on and no identity on the build machine, the export renames the
+    # scenes and leaves out the manifest. The installed launcher then cannot open boot.tscn.
+    project = _text("project.godot")
+    section = project.split("[obfuscation]", 1)[1].split("\n[", 1)[0]
+    assert "enabled=false" in section
+    workflow = _text(".github/workflows/cicd.yml")
+    assert "Smoke test the exported launcher" in workflow
+    assert "--headless --ensure-launcher-remote" in workflow
+
+
+def _run_hub_phase(tmp_path: Path, phase: str, *extra: str) -> subprocess.CompletedProcess[str]:
+    shell = _powershell()
+    if shell is None:
+        pytest.skip("powershell is not installed")
+    return subprocess.run(
+        [
+            shell,
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(ROOT / "packaging" / "windows" / "select_hub.ps1"),
+            "-Phase",
+            phase,
+            "-OutFile",
+            str(tmp_path / "setup.exe"),
+            "-VersionFile",
+            str(tmp_path / "version.txt"),
+            *extra,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_hub_plan_phase_writes_version_url_and_hash_without_downloading(tmp_path: Path):
+    url = "https://cdn.blazium.app/hub/windows/1.2.3/setup.exe"
+    sha = "ab" * 32
+    manifest_path = tmp_path / "hub.json"
+    manifest_path.write_text(json.dumps(_manifest(url, sha)), encoding="utf-8")
+    plan = tmp_path / "plan.txt"
+    proc = _run_hub_phase(
+        tmp_path, "Plan", "-ManifestPath", str(manifest_path), "-PlanFile", str(plan)
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert plan.read_text(encoding="ascii").split() == ["1.2.3", url, sha]
+    assert not (tmp_path / "setup.exe").exists()
+
+
+def test_hub_verify_phase_rejects_a_missing_or_wrong_file(tmp_path: Path):
+    missing = _run_hub_phase(tmp_path, "Verify", "-Sha256", "ab" * 32, "-Version", "1.2.3")
+    assert missing.returncode != 0
+    (tmp_path / "setup.exe").write_bytes(b"not a hub setup")
+    wrong = _run_hub_phase(tmp_path, "Verify", "-Sha256", "ab" * 32, "-Version", "1.2.3")
+    assert wrong.returncode != 0
+    assert not (tmp_path / "setup.exe").exists()
+    assert not (tmp_path / "version.txt").exists()
+
+
 def test_postrm_keeps_the_install_on_upgrade():
     text = _text("packaging/linux/postrm")
     assert 'case "${1:-}"' in text

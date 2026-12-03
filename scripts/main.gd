@@ -126,8 +126,15 @@ func _on_login_state(state: int, error: String) -> void:
 	var text := Session.login_failure_text(state, error)
 	if text == "":
 		text = Session.login_error
+	if text == "":
+		# Connecting or waiting for the browser is progress, not a failed sign-in. Keep the page
+		# and the link as they are and only say what the launcher is waiting for.
+		if Session.login_in_progress(state):
+			_status.text = "Continue in the browser" if state == 3 else "Waiting for the browser"
+		return
 	_show("login", {})
-	if text != "":
+	# The page already shows the error under the heading. Say it once.
+	if text != Session.login_error:
 		_status.text = text
 
 

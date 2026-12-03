@@ -400,6 +400,14 @@ func _sweep(installs: Node, session: Node, updates: Node, router: Node) -> void:
 	check(session.error_text({"error": {"message": "nope"}}) == "nope", "dictionary errors show their message")
 	check(session.session_expired({"error": {"code": 4018, "message": "This login is too old to refresh; sign in again"}}), "an expired refresh is recognized")
 	check(session.login_failure_text(0, "denied") == "denied", "a failed sign-in keeps the host error")
+	for waiting_state in [0, 1, 2, 3]:
+		check(session.login_failure_text(waiting_state, "") == "", "state %d with no error is not a failed sign-in" % waiting_state)
+	check(session.login_in_progress(1) and session.login_in_progress(2) and session.login_in_progress(3), "connecting and waiting for the browser are in progress")
+	check(not session.login_in_progress(0) and not session.login_in_progress(4) and not session.login_in_progress(5), "idle, signed in and failed are not in progress")
+	check(session.login_failure_text(5, "") == "Sign-in did not finish. Try again.", "a failed sign-in with no text still says so")
+	check(session.login_failure_text(5, "Blazium host is not available") == "Sign-in did not finish. Try again.", "a missing host reads as an unfinished sign-in")
+	check(session.login_failure_text(5, "Connection timeout") == "Connection timeout", "a timeout keeps its text")
+	check(session.login_failure_text(4, "") == "", "a signed-in state has no failure text")
 	check(session.login_heading().find("Sign in") >= 0, "sign-in has a heading")
 	check(not session.session_expired({"error": {"message": "disk full"}}), "other errors are not an expired login")
 	var notes: PackedStringArray = updates.product_check_notes([

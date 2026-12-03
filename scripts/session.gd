@@ -455,10 +455,19 @@ func error_text(result: Dictionary) -> String:
 	return text
 
 
+## True while the host is still working on a sign-in: connecting (1), waiting for the id (2) or
+## waiting for the player in the browser (3).
+func login_in_progress(state: int) -> bool:
+	return state >= 1 and state <= 3
+
+
 func login_failure_text(state: int, error: String) -> String:
 	if state == 4:
 		return ""
 	var text := error.strip_edges()
+	if text == "" and (login_in_progress(state) or state == 0):
+		# Not a failure: still connecting or waiting for the browser, or idle after a cancel.
+		return ""
 	if text == "" or text == "Blazium host is not available":
 		return "Sign-in did not finish. Try again."
 	return text

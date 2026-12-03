@@ -32,7 +32,7 @@ static var _regular: Font
 static var _semibold: Font
 static var _icon_set := false
 static var _glow: Texture2D
-static var _covers: Dictionary = {}
+static var _cover_shader: Shader
 
 
 static func theme() -> Theme:
@@ -124,18 +124,27 @@ static func hover_card() -> PanelContainer:
 	return control
 
 
-static func cover(title: String, height: int) -> Control:
-	var root := Control.new()
+static func cover(title: String, height: int, square_bottom: bool = false) -> Control:
+	var root := ColorRect.new()
+	root.color = Color(1, 1, 1, 1)
 	root.custom_minimum_size = Vector2(0, height)
 	root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var art := TextureRect.new()
-	art.set_anchors_preset(Control.PRESET_FULL_RECT)
-	art.texture = _cover_texture(title, 480, maxi(height, 120))
-	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	art.stretch_mode = TextureRect.STRETCH_SCALE
-	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(art)
+	var shift := absi(title.hash()) % 16
+	var hue := 0.74 + float(shift) / 200.0
+	var mat := ShaderMaterial.new()
+	mat.shader = _shader()
+	mat.set_shader_parameter("bright", Color.from_hsv(hue, 0.62, 0.55))
+	mat.set_shader_parameter("dark", Color.from_hsv(hue, 0.45, 0.10))
+	mat.set_shader_parameter("glow_tint", Color.from_hsv(hue, 0.35, 0.82))
+	mat.set_shader_parameter("radius_px", 16.0)
+	mat.set_shader_parameter("square_bottom", 1.0 if square_bottom else 0.0)
+	mat.set_shader_parameter("size_px", Vector2(480, height))
+	root.material = mat
+	root.resized.connect(func () -> void:
+		if root.size.x > 1.0 and root.size.y > 1.0:
+			mat.set_shader_parameter("size_px", root.size)
+	)
 	var letter := Label.new()
 	letter.text = _initial(title)
 	letter.set_anchors_preset(Control.PRESET_CENTER)
@@ -151,6 +160,12 @@ static func cover(title: String, height: int) -> Control:
 	letter.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(letter)
 	return root
+
+
+static func _shader() -> Shader:
+	if _cover_shader == null:
+		_cover_shader = load("res://assets/brand/cover.gdshader")
+	return _cover_shader
 
 
 static func status_pill(text: String, tone: String) -> PanelContainer:
@@ -428,45 +443,6 @@ static func _initial(title: String) -> String:
 	if trimmed.is_empty():
 		return ""
 	return trimmed.substr(0, 1).to_upper()
-
-
-static func _inside_round(x: int, y: int, w: int, h: int, radius: int) -> bool:
-	if x >= radius and x < w - radius:
-		return true
-	if y >= radius and y < h - radius:
-		return true
-	var cx := radius if x < radius else w - radius - 1
-	var cy := radius if y < radius else h - radius - 1
-	return Vector2(x, y).distance_to(Vector2(cx, cy)) <= float(radius)
-
-
-static func _cover_texture(title: String, w: int, h: int) -> Texture2D:
-	var key := "%s:%d:%d" % [title, w, h]
-	if _covers.has(key):
-		return _covers[key]
-	var image := Image.create(w, h, false, Image.FORMAT_RGBA8)
-	var shift := absi(title.hash()) % 16
-	var hue := 0.74 + float(shift) / 200.0
-	var bright := Color.from_hsv(hue, 0.62, 0.55)
-	var dark := Color.from_hsv(hue, 0.45, 0.10)
-	var radius := 18
-	for y in h:
-		for x in w:
-			if not _inside_round(x, y, w, h, radius):
-				image.set_pixel(x, y, Color(0, 0, 0, 0))
-				continue
-			var across := float(x) / float(maxi(w - 1, 1))
-			var down := float(y) / float(maxi(h - 1, 1))
-			var mix := clampf(across * 0.45 + down * 0.7, 0.0, 1.0)
-			var color := bright.lerp(dark, mix)
-			var dx := across - 0.18
-			var dy := down - 0.12
-			var glow := clampf(1.0 - sqrt(dx * dx + dy * dy) * 1.7, 0.0, 1.0)
-			color = color.lerp(Color.from_hsv(hue, 0.35, 0.82), glow * 0.5)
-			image.set_pixel(x, y, color)
-	var texture := ImageTexture.create_from_image(image)
-	_covers[key] = texture
-	return texture
 
 
 static func _font(path: String) -> FontFile:

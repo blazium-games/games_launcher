@@ -177,6 +177,8 @@ func _fit_body() -> void:
 		var extra := (inner - 1120.0) * 0.5
 		side += extra
 		inner = 1120.0
+	if inner < 240.0:
+		return
 	_pad.add_theme_constant_override("margin_left", int(side))
 	_pad.add_theme_constant_override("margin_right", int(side + gutter))
 	_pad.add_theme_constant_override("margin_top", 8)
@@ -188,7 +190,37 @@ func _fit_body() -> void:
 		cols = 2
 	for grid in _grids:
 		if grid is GridContainer and is_instance_valid(grid):
-			(grid as GridContainer).columns = cols
+			_balance_grid(grid as GridContainer, cols)
+
+
+func _balance_grid(grid: GridContainer, cols: int) -> void:
+	grid.columns = cols
+	var cards: Array = []
+	var spacers: Array = []
+	for child in grid.get_children():
+		if str(child.name).begins_with("ColSpacer"):
+			spacers.append(child)
+		else:
+			cards.append(child)
+	var need := 0
+	if cols > 1 and not cards.is_empty():
+		var remainder := cards.size() % cols
+		if remainder != 0:
+			need = cols - remainder
+	if spacers.size() != need:
+		for spacer in spacers:
+			grid.remove_child(spacer)
+			spacer.free()
+		for _i in need:
+			var spacer := Control.new()
+			spacer.name = "ColSpacer"
+			spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			grid.add_child(spacer)
+	for card in cards:
+		if card is Control:
+			var control := card as Control
+			control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 
 func _sync_frame(page: String) -> void:
@@ -704,8 +736,8 @@ func _on_install_progress(game_uid: String, received: int, total: int) -> void:
 
 
 func _checkout(uid: String) -> void:
-	_set_title("Checkout")
-	_pay_panel(uid)
+	_set_title("")
+	_pay_panel(uid, true)
 
 
 func _play(uid: String) -> void:
@@ -837,17 +869,19 @@ func _tick_top_up() -> void:
 			_after_pay = {}
 
 
-func _pay_panel(uid: String) -> void:
+func _pay_panel(uid: String, headed: bool = false) -> void:
 	var body := Session.overview(uid)
 	var box := _centered_card(480)
 	_action_host = box
+	if headed:
+		box.add_child(Brand.label("Checkout", "PageTitle"))
 	if not Session.can_show_purchase(body):
 		box.add_child(_line("Could not load this game."))
 		return
 	var price := _int_field(body, ["price_cents"])
 	var donations := _bool_field(body, ["donations_enabled"])
 	if price > 0:
-		_quote_actions(uid, "purchase", 0, "Buy this game?", "This spends wallet balance.")
+		_quote_actions(uid, "purchase", 0, "Buy this game?", "This spends wallet balance.", headed)
 	elif not donations:
 		box.add_child(_line("This game is free."))
 	if donations:
@@ -860,11 +894,11 @@ func _pay_panel(uid: String) -> void:
 		amount.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 		box.add_child(amount)
 		_action("Quote donation", func () -> void:
-			_quote_actions(uid, "donation", int(amount.value), "Donate?", "This spends wallet balance and is not refundable.")
+			_quote_actions(uid, "donation", int(amount.value), "Donate?", "This spends wallet balance and is not refundable.", headed)
 		)
 
 
-func _quote_actions(uid: String, kind: String, amount: int, title: String, detail: String) -> void:
+func _quote_actions(uid: String, kind: String, amount: int, title: String, detail: String, itemized: bool = false) -> void:
 	var quoted := Session.quote(uid, kind, amount)
 	if quoted.has("error"):
 		_host().add_child(_line(_err(quoted)))
@@ -873,7 +907,11 @@ func _quote_actions(uid: String, kind: String, amount: int, title: String, detai
 	var total := int(quoted.get("total_cents", price))
 	var key := Session.purchase_key(uid, kind, total)
 	var scope := Session.purchase_scope(uid, kind, total)
-	_host().add_child(_line("Total %s" % _money(total)))
+	var summary: Node = _line("Total %s" % _money(total))
+	if itemized:
+		var game_name := Session.display_name(Session.game_title(uid), uid)
+		summary = _line_item(game_name, "Total %s" % _money(total))
+	_place_before_actions(summary)
 	_action("Pay with balance", func () -> void:
 		var named := "%s. %s" % [Session.display_name(Session.game_title(uid), uid), detail]
 		Confirm.ask(kind, named, Session.purchase_confirm_text(total, named), func () -> void:
@@ -1005,6 +1043,55 @@ func _host() -> Node:
 	return _body
 
 
+func _place_before_actions(node: Node) -> void:
+	var host := _host()
+	host.add_child(node)
+	if _actions != null and is_instance_valid(_actions) and _actions.get_parent() == host:
+		host.move_child(node, _actions.get_index())
+
+
+func _line_item(name: String, amount: String) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_theme_constant_override("separation", 16)
+	var title := Brand.label(name, "Section")
+	title.add_theme_font_size_override("font_size", 15)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.autowrap_mode = TextServer.AUTOWRAP_OFF
+	title.clip_text = true
+	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	var total := Brand.label(amount, "Section")
+	total.add_theme_font_size_override("font_size", 15)
+	total.autowrap_mode = TextServer.AUTOWRAP_OFF
+	total.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	total.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	total.size_flags_horizontal = Control.SIZE_SHRINK_END
+	row.add_child(title)
+	row.add_child(total)
+	return row
+
+
+func _fill_button(button: Button) -> Button:
+	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	button.custom_minimum_size.x = 0
+	return button
+
+
+func _quiet_stack(items: Array) -> VBoxContainer:
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation", 4)
+	for item in items:
+		if item is Button:
+			var button := item as Button
+			button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			button.custom_minimum_size = Vector2(0, 34)
+			list.add_child(button)
+	return list
+
+
 func _centered_card(width: int) -> VBoxContainer:
 	var center := CenterContainer.new()
 	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1025,7 +1112,7 @@ func _hero(row: Dictionary) -> void:
 	var card := Brand.hover_card()
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 0)
-	box.add_child(Brand.cover(name, 260))
+	box.add_child(Brand.cover(name, 260, true))
 	var copy := VBoxContainer.new()
 	copy.add_theme_constant_override("separation", 6)
 	var pad := MarginContainer.new()
@@ -1077,7 +1164,7 @@ func _store_card(row: Dictionary) -> Control:
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 0)
-	box.add_child(Brand.cover(name, 132))
+	box.add_child(Brand.cover(name, 132, true))
 	var pad := MarginContainer.new()
 	pad.add_theme_constant_override("margin_left", 12)
 	pad.add_theme_constant_override("margin_right", 12)
@@ -1110,40 +1197,39 @@ func _bind_open(card: Control, uid: String) -> void:
 func _purchase_card(uid: String, name: String, body: Dictionary, snap: Dictionary, _launch_if_owned: bool) -> PanelContainer:
 	var card := Brand.panel()
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 10)
-	box.add_child(_line("Price %s" % _money(_int_field(body, ["price_cents"]))))
+	box.add_theme_constant_override("separation", 8)
+	var amount := Brand.label(_money(_int_field(body, ["price_cents"])), "PageTitle")
+	amount.add_theme_font_size_override("font_size", 28)
+	box.add_child(amount)
+	var extras: Array = []
 	if bool(snap.get("owned", false)):
 		box.add_child(Brand.status_pill("In your library", "ok"))
-		box.add_child(_press("Play", "PrimaryButton", func () -> void:
+		box.add_child(_fill_button(_press("Play", "PrimaryButton", func () -> void:
 			Shell.show_play_card(uid)
-		))
-		var quiet := HFlowContainer.new()
-		quiet.add_theme_constant_override("h_separation", 6)
-		quiet.add_theme_constant_override("v_separation", 6)
-		quiet.add_child(_press("Chat", "QuietButton", func () -> void:
+		)))
+		extras.append(_press("Chat", "QuietButton", func () -> void:
 			Shell.open_chat_game(uid)
 		))
 		if bool(snap.get("may_write", false)):
-			quiet.add_child(_press("Review", "QuietButton", func () -> void:
+			extras.append(_press("Review", "QuietButton", func () -> void:
 				Shell.show_review(uid)
 			))
-			quiet.add_child(_press("Report a bug", "QuietButton", func () -> void:
+			extras.append(_press("Report a bug", "QuietButton", func () -> void:
 				Shell.show_bug(uid)
 			))
-		box.add_child(quiet)
 	else:
-		box.add_child(_press("Buy", "PrimaryButton", func () -> void:
+		box.add_child(_fill_button(_press("Buy", "PrimaryButton", func () -> void:
 			Shell.show_checkout(uid)
-		))
+		)))
 		if bool(snap.get("may_write", false)):
-			var quiet := HFlowContainer.new()
-			quiet.add_child(_press("Review", "QuietButton", func () -> void:
+			extras.append(_press("Review", "QuietButton", func () -> void:
 				Shell.show_review(uid)
 			))
-			quiet.add_child(_press("Report a bug", "QuietButton", func () -> void:
+			extras.append(_press("Report a bug", "QuietButton", func () -> void:
 				Shell.show_bug(uid)
 			))
-			box.add_child(quiet)
+	if not extras.is_empty():
+		box.add_child(_quiet_stack(extras))
 	card.add_child(box)
 	return card
 

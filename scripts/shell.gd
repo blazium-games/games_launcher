@@ -20,6 +20,18 @@ func _ready() -> void:
 	_friends.hide()
 	_chats.hide()
 	LauncherRemote.register_user_scheme()
+	Session.signed_out.connect(_on_signed_out)
+
+
+## Signing out closes Friends and Chat and forgets their contents. The next account starts clean.
+func _on_signed_out() -> void:
+	for win in [_friends, _chats]:
+		if win != null:
+			win.hide()
+	if _friends != null and _friends.has_method("refresh"):
+		_friends.refresh()
+	if _chats != null and _chats.has_method("reset"):
+		_chats.reset()
 
 
 func chat_window() -> Node:

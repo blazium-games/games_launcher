@@ -43,6 +43,21 @@ func _ready() -> void:
 		IrcClient.status.connect(_on_status)
 
 
+## Forget every tab and message. Used when the account signs out.
+func reset() -> void:
+	if _tabs != null:
+		for page in _tabs.get_children():
+			_tabs.remove_child(page)
+			page.queue_free()
+	_pages.clear()
+	if _status != null:
+		_status.text = ""
+
+
+func tab_count() -> int:
+	return _pages.size()
+
+
 func _on_status(text: String) -> void:
 	if _status != null:
 		_status.text = text

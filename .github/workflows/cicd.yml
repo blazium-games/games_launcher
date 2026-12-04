@@ -466,6 +466,12 @@ jobs:
           "${nfpm_dir}"/nfpm package --config nfpm.generated.yaml --packager deb --target "${GITHUB_WORKSPACE}/dist/blazium-games_${VERSION}_amd64.deb"
           cd "${GITHUB_WORKSPACE}"
           test -f "dist/blazium-games_${VERSION}_amd64.deb"
+      - name: Install, upgrade and remove the deb in a clean container
+        if: steps.linux-export.outcome == 'success'
+        run: |
+          set -euo pipefail
+          chmod +x packaging/linux/smoke_test.sh
+          docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/packaging/linux/smoke_test.sh:/smoke_test.sh:ro" debian:12-slim sh /smoke_test.sh "/dist/blazium-games_${VERSION}_amd64.deb"
       - name: Sign deb when the key exists
         if: steps.linux-export.outcome == 'success'
         env:

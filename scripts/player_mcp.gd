@@ -23,7 +23,7 @@ const TOOLS := [
 	["friend_request", "Send a friend request after confirm", {"username": "string"}],
 	["open_friends", "Open the friends window", {}],
 	["open_chat", "Open a friend or game chat tab", {"kind": "string", "target": "string"}],
-	["send_message", "Send a chat message after confirm", {"target": "string", "text": "string"}],
+	["send_message", "Send a chat message after confirm. target is a friend username or a game uid (that game's chat)", {"target": "string", "text": "string"}],
 	["invite", "Invite a friend to a game after confirm", {"username": "string", "game_uid": "string"}],
 	["join_channel", "Join a game channel", {"game_uid": "string"}],
 ]
@@ -218,8 +218,15 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 				Shell.open_chat_friend(str(args.get("target", "")))
 			return {"ok": true}
 		"send_message":
-			return Confirm.ask("send", "Send this message?", "To %s: %s" % [str(args.get("target", "")), str(args.get("text", ""))], func ():
-				IrcClient.send_privmsg(str(args.get("target", "")), str(args.get("text", "")))
+			# A game uid means that game's chat; otherwise the target is a friend or a channel name.
+			var raw_target := str(args.get("target", "")).strip_edges()
+			var is_game := UriRouter.valid_uid(raw_target)
+			var channel := IrcClient.game_channel(raw_target) if is_game else raw_target
+			var shown := "%s chat" % Session.display_name(Session.game_title(raw_target), raw_target) if is_game else raw_target
+			var message := str(args.get("text", ""))
+			return Confirm.ask("send", "Send this message?", "To %s: %s" % [shown, message], func ():
+				var sent := IrcClient.send_privmsg(channel, message)
+				_outcome("send", {"ok": sent, "error": "Not connected to chat. The message was not sent."}, "Message sent to %s" % shown)
 			)
 		"invite":
 			return Confirm.ask("invite", "Invite this friend?", str(args.get("username", "")), func ():

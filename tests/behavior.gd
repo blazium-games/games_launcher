@@ -376,6 +376,11 @@ func _chat_and_wallet(session: Node) -> void:
 	check(not irc.target_ok("nick name"), "spaces are rejected in targets")
 	check(irc.game_join_line("uid" + String.chr(13) + "\nQUIT") == "", "crlf game id is rejected")
 	check(irc.game_join_line(uid) == "GAMEJOIN " + uid, "valid game join")
+	check(irc.game_channel("d5cb8ee0-9598-49d1-9ce9-2ed98acd1610") == "#gd0080d6342b727a3", "a game channel is #g plus 16 hex digits of the uid hash")
+	var real_pages := {"game:d5cb8ee0-9598-49d1-9ce9-2ed98acd1610": {"index": 0}}
+	check(irc.bind_joined_channel(real_pages, "#gd0080d6342b727a3") == "game:d5cb8ee0-9598-49d1-9ce9-2ed98acd1610", "the real channel name binds to its game tab")
+	var sasl: PackedByteArray = Marshalls.base64_to_raw(irc.sasl_plain("puck", "tok"))
+	check(sasl == PackedByteArray([0, 112, 117, 99, 107, 0, 116, 111, 107]), "SASL PLAIN carries a NUL before the name and before the token")
 	var spoof: Dictionary = irc.parse_line(":nick!u@h PRIVMSG me :x JOIN #y 904 z")
 	check(str(spoof.get("command", "")) == "PRIVMSG", "join text is not the command")
 	check(not irc.server_numeric(spoof, "904"), "privmsg is not a numeric")

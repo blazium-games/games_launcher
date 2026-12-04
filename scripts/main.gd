@@ -96,9 +96,7 @@ func _ready() -> void:
 	Session.login_url_ready.connect(_on_login_url)
 	Session.login_state_changed.connect(_on_login_state)
 	Session.signed_out.connect(_on_signed_out)
-	IrcClient.status.connect(func (text: String) -> void:
-		_note(text)
-	)
+	# Chat status (connected, reconnecting, login failed) belongs to the Chat window, not to the store pages.
 	Installs.progress.connect(_on_install_progress)
 	Session.authenticated.connect(func () -> void:
 		_show("home", {})

@@ -8,11 +8,17 @@ signal joined(channel: String)
 
 const IDLE_MS := 90000
 const MAX_TABS := 20
+const CONNECT_MS := 15000
 
 var connected: bool = false
 var login_refused: bool = false
+## True once the server has accepted the nick (numeric 001). Channels can be joined from then on.
+var registered: bool = false
 var nick: String = ""
 var _tls: StreamPeerTLS
+var _tcp: StreamPeerTCP
+var _host: String = ""
+var _started_ms: int = 0
 var _raw: PackedByteArray = PackedByteArray()
 var _cap_sent: bool = false
 var _sasl_sent: bool = false
@@ -32,7 +38,7 @@ func _ready() -> void:
 
 
 func connect_session() -> void:
-	if login_refused or connected or _tls != null:
+	if login_refused or connected or _tls != null or _tcp != null:
 		return
 	var session := Session.irc_session()
 	nick = str(session.get("username", ""))
@@ -44,17 +50,31 @@ func connect_session() -> void:
 		if _attempt > 0:
 			_schedule_retry()
 		return
-	_tls = StreamPeerTLS.new()
-	var err: Error = _tls.connect_to_host(host, port, TLSOptions.client())
+	# The socket is opened first. TLS starts on it once the connection is up (see _process).
+	_host = host
+	_tcp = StreamPeerTCP.new()
+	var err: Error = _tcp.connect_to_host(host, port)
 	if err != OK:
-		_tls = null
+		_tcp = null
 		note_disconnect()
 		return
-	_last_rx_ms = Time.get_ticks_msec()
+	_started_ms = Time.get_ticks_msec()
+	_last_rx_ms = _started_ms
 	set_process(true)
 
 
 func _process(_delta: float) -> void:
+	if _tcp != null and _tls == null:
+		_tcp.poll()
+		var tcp_status := _tcp.get_status()
+		if tcp_status == StreamPeerTCP.STATUS_CONNECTED:
+			_tls = StreamPeerTLS.new()
+			if _tls.connect_to_stream(_tcp, _host, TLSOptions.client()) != OK:
+				note_disconnect()
+			return
+		if tcp_status == StreamPeerTCP.STATUS_ERROR or tcp_status == StreamPeerTCP.STATUS_NONE or Time.get_ticks_msec() - _started_ms > CONNECT_MS:
+			note_disconnect()
+		return
 	if _tls == null:
 		if _retry_msec > 0 and Time.get_ticks_msec() >= _retry_msec:
 			_retry_msec = 0
@@ -66,6 +86,11 @@ func _process(_delta: float) -> void:
 		_register()
 	elif st == StreamPeerTLS.STATUS_ERROR or st == StreamPeerTLS.STATUS_ERROR_HOSTNAME_MISMATCH or st == StreamPeerTLS.STATUS_DISCONNECTED:
 		note_disconnect()
+		return
+	if st != StreamPeerTLS.STATUS_CONNECTED:
+		# Still in the TLS handshake: nothing to read yet, and the connection can still time out.
+		if Time.get_ticks_msec() - _started_ms > CONNECT_MS:
+			note_disconnect()
 		return
 	if connected and idle_timed_out(_last_rx_ms, Time.get_ticks_msec(), IDLE_MS):
 		note_disconnect()
@@ -94,7 +119,7 @@ func join_game(game_uid: String) -> void:
 	if command.is_empty():
 		return
 	connect_session()
-	if connected:
+	if connected and registered:
 		_send(command)
 		if not _active_joins.has(game_uid):
 			_active_joins.append(game_uid)
@@ -145,6 +170,11 @@ func _finish_login() -> void:
 	_last_rx_ms = Time.get_ticks_msec()
 	_send("CAP END")
 	status.emit("Connected as %s" % nick)
+
+
+## The server accepted the nick. Only now can a game channel be joined.
+func _on_registered() -> void:
+	registered = true
 	for uid in _pending_joins:
 		_send("GAMEJOIN %s" % uid)
 		if not _active_joins.has(uid):
@@ -157,6 +187,8 @@ func sign_out() -> void:
 	login_refused = true
 	if _tls != null:
 		_tls.disconnect_from_stream()
+	if _tcp != null:
+		_tcp.disconnect_from_host()
 	_active_joins.clear()
 	_pending_joins.clear()
 	note_disconnect()
@@ -165,17 +197,23 @@ func sign_out() -> void:
 func note_disconnect() -> void:
 	if login_refused:
 		connected = false
+		registered = false
 		_cap_sent = false
 		_sasl_sent = false
 		_raw = PackedByteArray()
 		_tls = null
+		_tcp = null
 		_retry_msec = 0
 		return
 	connected = false
+	registered = false
 	_cap_sent = false
 	_sasl_sent = false
 	_raw = PackedByteArray()
+	if _tcp != null:
+		_tcp.disconnect_from_host()
 	_tls = null
+	_tcp = null
 	for uid in _active_joins:
 		if not _pending_joins.has(uid):
 			_pending_joins.append(uid)
@@ -201,6 +239,16 @@ func backoff_seconds(attempt: int) -> float:
 		if exp >= 30.0:
 			return 30.0
 	return exp
+
+
+## SASL PLAIN is "\0nick\0token" in base64. The NUL bytes cannot live in a GDScript String, so the
+## message is built from bytes.
+func sasl_plain(user: String, token: String) -> String:
+	var bytes := PackedByteArray([0])
+	bytes.append_array(user.to_utf8_buffer())
+	bytes.append(0)
+	bytes.append_array(token.to_utf8_buffer())
+	return Marshalls.raw_to_base64(bytes)
 
 
 func idle_timed_out(last_ms: int, now_ms: int, limit_ms: int) -> bool:
@@ -317,11 +365,13 @@ func _on_line(raw: String) -> void:
 		var arg := str(params[0]) if params.size() > 0 else ""
 		if arg == "+" and not _sasl_sent:
 			_sasl_sent = true
-			var plain := "%s%s%s%s" % [String.chr(0), nick, String.chr(0), _token]
-			_send("AUTHENTICATE %s" % Marshalls.utf8_to_base64(plain))
+			_send("AUTHENTICATE %s" % sasl_plain(nick, _token))
 		return
 	if server_numeric(parsed, "903"):
 		_finish_login()
+		return
+	if server_numeric(parsed, "001"):
+		_on_registered()
 		return
 	if server_numeric(parsed, "904") or server_numeric(parsed, "906"):
 		var reason := ""
@@ -331,7 +381,12 @@ func _on_line(raw: String) -> void:
 		return
 	var channel := join_channel_from(raw)
 	if channel != "":
-		joined.emit(channel)
+		# Only our own JOIN names a channel for a tab. Other people joining are not ours to bind.
+		var who := str(parsed.get("prefix", ""))
+		if who.contains("!"):
+			who = who.substr(0, who.find("!"))
+		if who.to_lower() == nick.to_lower():
+			joined.emit(channel)
 		return
 	if command != "PRIVMSG" or params.size() < 2 or not raw.begins_with(":"):
 		return
@@ -368,6 +423,11 @@ func accept_play_invite(target: String, from_nick: String, text: String, friend:
 	return play_invite_uid(target, text, friend)
 
 
+## The server names a game's channel "#g" and the first 16 hex digits of the SHA-256 of its uid.
+func game_channel(game_uid: String) -> String:
+	return "#g" + game_uid.strip_edges().to_lower().sha256_text().substr(0, 16)
+
+
 func bind_joined_channel(pages: Dictionary, channel: String) -> String:
 	var name := channel.strip_edges()
 	if name.begins_with(":"):
@@ -383,7 +443,7 @@ func bind_joined_channel(pages: Dictionary, channel: String) -> String:
 		var uid := id.substr(5)
 		if uid == "":
 			continue
-		if name == "#game-" + uid or name == "#" + uid or name.ends_with("-" + uid):
+		if name == game_channel(uid) or name == "#game-" + uid or name == "#" + uid or name.ends_with("-" + uid):
 			if uid.length() > best_len:
 				best_len = uid.length()
 				best_key = id
@@ -400,13 +460,17 @@ func can_open_tab(open_count: int) -> bool:
 func refuse_login(reason: String) -> void:
 	login_refused = true
 	connected = false
+	registered = false
 	_cap_sent = false
 	_sasl_sent = false
 	_retry_msec = 0
 	_attempt = 0
 	if _tls != null:
-		_tls.disconnect_from_host()
+		_tls.disconnect_from_stream()
 		_tls = null
+	if _tcp != null:
+		_tcp.disconnect_from_host()
+		_tcp = null
 	var text := "Chat login failed"
 	var detail := reason.strip_edges()
 	if detail != "" and detail != nick:

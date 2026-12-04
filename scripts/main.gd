@@ -93,6 +93,7 @@ func _ready() -> void:
 	Shell.navigate.connect(_show)
 	Session.login_url_ready.connect(_on_login_url)
 	Session.login_state_changed.connect(_on_login_state)
+	Session.signed_out.connect(_on_signed_out)
 	IrcClient.status.connect(func (text: String) -> void:
 		_note(text)
 	)
@@ -109,6 +110,9 @@ func _ready() -> void:
 		_show("login", {})
 	if LauncherUpdates:
 		LauncherUpdates.status_changed.connect(func (message: String) -> void:
+			# The sign-in page keeps its own heading; only a routine update-check message is held back.
+			if _page == "login" and Session.is_routine_update_status(message):
+				return
 			_note(message)
 		)
 		if not Session.ui_preview_active():
@@ -336,20 +340,26 @@ func _show(page: String, extra: Dictionary) -> void:
 func _on_login_url(url: String) -> void:
 	if url.is_empty():
 		return
-	_show("login", {})
+	if _page == "login":
+		_show("login", {})
 
 
 func _on_login_state(state: int, error: String) -> void:
 	if state == 4:
 		return
-	var text := Session.login_failure_text(state, error)
-	if text == "":
-		text = Session.login_error
+	# A failure shows the sign-in page wherever the person is. Progress only redraws the page they
+	# are already on, so the link, the code and the buttons always match what the host is doing.
+	var failed := Session.login_failure_text(state, error) != "" or Session.login_error != ""
+	if _page == "login" or failed:
+		_show("login", {})
+
+
+func _on_signed_out() -> void:
 	_show("login", {})
-	if text != "":
-		_note(text)
 
 
+## The sign-in page draws Session.current_login_view() and nothing else. The link is a read-only
+## field the person can select and copy, so a launcher that cannot open a browser still gets them in.
 func _login() -> void:
 	var stage := Control.new()
 	stage.custom_minimum_size = Vector2(0, 520)
@@ -386,7 +396,8 @@ func _login() -> void:
 	brand.autowrap_mode = TextServer.AUTOWRAP_OFF
 	brand.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	box.add_child(brand)
-	var heading := Session.login_heading()
+	var view := Session.current_login_view()
+	var heading := str(view["heading"])
 	if heading == "Sign in with your Blazium account":
 		var first := Brand.label("Sign in", "PageTitle")
 		first.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -405,41 +416,65 @@ func _login() -> void:
 		line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		line.custom_minimum_size = Vector2(320, 0)
 		box.add_child(line)
-	if Session.login_error != "":
-		var err := Brand.label(Session.login_error, "Muted")
-		err.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		box.add_child(err)
-	if Session.login_url != "":
-		var waiting := Brand.label("Continue in the browser", "Muted")
-		waiting.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		waiting.autowrap_mode = TextServer.AUTOWRAP_OFF
-		waiting.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-		box.add_child(waiting)
-		var url := _line(Session.login_url)
-		url.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		url.autowrap_mode = TextServer.AUTOWRAP_OFF
-		url.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-		box.add_child(url)
+	for text in view["lines"]:
+		var says := Brand.label(str(text), "Muted")
+		says.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		says.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		says.custom_minimum_size = Vector2(340, 0)
+		box.add_child(says)
+	var link := str(view["link"])
+	if link != "":
+		var field := LineEdit.new()
+		field.text = link
+		field.editable = false
+		field.select_all_on_focus = true
+		field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		field.custom_minimum_size = Vector2(340, 40)
+		field.name = "SignInLink"
+		box.add_child(field)
 		var links := HBoxContainer.new()
 		links.alignment = BoxContainer.ALIGNMENT_CENTER
 		links.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		links.add_theme_constant_override("separation", 8)
 		links.add_child(_press("Copy link", "Button", func () -> void:
-			DisplayServer.clipboard_set(Session.login_url)
+			DisplayServer.clipboard_set(link)
 			_note_on_card(box, "Sign-in link copied")
 		))
 		links.add_child(_press("Open again", "Button", func () -> void:
-			if not External.open(Session.login_url):
+			if External.open(link):
+				Session.browser_opened = true
+				_note_on_card(box, "Opened in your browser")
+			else:
 				_note_on_card(box, "No browser opened. Copy the link and open it yourself.")
 		))
 		box.add_child(links)
-	var sign_row := CenterContainer.new()
-	sign_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sign_row.add_child(_press("Try again" if Session.login_error != "" else "Sign in", "PrimaryButton", func () -> void:
-		Session.login_error = ""
-		Session.start_login()
-	))
-	box.add_child(sign_row)
+	var short_code := str(view["code"])
+	if short_code != "":
+		var big := Brand.label(short_code, "PageTitle")
+		big.name = "SignInCode"
+		big.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		big.autowrap_mode = TextServer.AUTOWRAP_OFF
+		big.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		box.add_child(big)
+	var sign_row := HBoxContainer.new()
+	sign_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	sign_row.add_theme_constant_override("separation", 8)
+	var label := str(view["button"])
+	if label != "":
+		var go := _press(label, "PrimaryButton", func () -> void:
+			Session.start_login()
+			_show("login", {})
+		)
+		go.name = "SignInButton"
+		sign_row.add_child(go)
+	if bool(view["cancel"]):
+		var stop := _press("Cancel", "Button", func () -> void:
+			Session.cancel_login()
+		)
+		stop.name = "SignInCancel"
+		sign_row.add_child(stop)
+	if sign_row.get_child_count() > 0:
+		box.add_child(sign_row)
 	center.add_child(card)
 	stage.add_child(center)
 	_body.add_child(stage)
@@ -602,6 +637,11 @@ func _profile() -> void:
 		if LauncherUpdates:
 			LauncherUpdates.check_and_prompt(true)
 	)
+	var sign_out := _press("Sign out", "Button", func () -> void:
+		Session.sign_out()
+	)
+	sign_out.name = "SignOutButton"
+	_body.add_child(sign_out)
 
 
 func _search(query: String) -> void:
@@ -665,7 +705,7 @@ func _listing(uid: String, launch_if_owned: bool) -> void:
 		_body.add_child(buy)
 	_editions(body, details if wide else _body)
 	_changelog(uid, body, snap.get("changelog", {}), details if wide else _body)
-	if owned and launch_if_owned and Installs.is_installed(uid):
+	if (owned or bool(snap.get("free", false))) and launch_if_owned and Installs.is_installed(uid):
 		Installs.launch(uid)
 
 
@@ -686,7 +726,7 @@ func _user(username: String) -> void:
 func _install(uid: String, channel: String) -> void:
 	_set_title("Installing")
 	_install_uid = uid
-	if not Session.owns(uid):
+	if not Session.may_play(uid):
 		_note("Buy this game before installing")
 		_action("Buy", func () -> void:
 			Shell.show_checkout(uid)
@@ -744,7 +784,7 @@ func _checkout(uid: String) -> void:
 
 func _play(uid: String) -> void:
 	_set_title("Play")
-	if Session.owns(uid):
+	if Session.may_play(uid):
 		_body.add_child(_line("Status: %s" % Installs.status(uid)))
 		var offer := Installs.offer_for(uid)
 		if not offer.is_empty():
@@ -944,8 +984,8 @@ func _quote_actions(uid: String, kind: String, amount: int, title: String, detai
 		if cents == 0:
 			_note("Wallet balance already covers this total")
 			return
-		var charge := "%s %s" % [Session.purchase_confirm_text(total, "This opens the live Checkout page."), Session.card_checkout_text(cents)]
-		Confirm.ask("top_up", title, charge, func () -> void:
+		var card_detail := "%s %s" % [Session.purchase_confirm_text(total, "This opens the live Checkout page."), Session.card_checkout_text(cents)]
+		Confirm.ask("top_up", title, card_detail, func () -> void:
 			var created := Session.create_top_up(cents)
 			var url := str(created.get("checkout_url", ""))
 			if url.is_empty():
@@ -1200,12 +1240,13 @@ func _purchase_card(uid: String, name: String, body: Dictionary, snap: Dictionar
 	var card := Brand.panel()
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 8)
-	var amount := Brand.label(_money(_int_field(body, ["price_cents"])), "PageTitle")
+	var free := bool(snap.get("free", false))
+	var amount := Brand.label("Free" if free else _money(_int_field(body, ["price_cents"])), "PageTitle")
 	amount.add_theme_font_size_override("font_size", 28)
 	box.add_child(amount)
 	var extras: Array = []
-	if bool(snap.get("owned", false)):
-		box.add_child(Brand.status_pill("In your library", "ok"))
+	if bool(snap.get("owned", false)) or free:
+		box.add_child(Brand.status_pill("In your library" if bool(snap.get("owned", false)) else "Free to play", "ok"))
 		box.add_child(_fill_button(_press("Play", "PrimaryButton", func () -> void:
 			Shell.show_play_card(uid)
 		)))

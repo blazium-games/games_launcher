@@ -175,13 +175,91 @@ func _commands(single: Node, external: Node) -> void:
 	var long := "blazium://" + "a".repeat(2048)
 	var huge: PackedStringArray = PackedStringArray([long])
 	check(single.command_message(huge) == "SHOW", "overlong uri ignored")
-	check(single.accept_command("secret", "secret SHOW") == "SHOW", "matching token shows")
-	check(single.accept_command("secret", "other SHOW") == "", "wrong token is ignored")
-	check(single.accept_command("secret", "SHOW") == "", "bare command is ignored")
+	var nonce: PackedByteArray = Crypto.new().generate_random_bytes(32)
+	var hello: String = single.greeting("secret", nonce, 50000)
+	check(hello.find("secret") < 0, "greeting does not carry the token")
+	check(single.verify_greeting("secret", hello, 50000) == nonce, "matching greeting verifies")
+	check(single.verify_greeting("other", hello, 50000).is_empty(), "greeting without the token is refused")
+	check(single.verify_greeting("secret", hello, 50001).is_empty(), "greeting for another connection is refused")
+	check(single.verify_greeting("secret", "", 50000).is_empty(), "silent listener is refused")
+	var sealed: String = single.seal("secret", nonce, "blazium://library")
+	check(sealed.find("library") < 0 and sealed.find("secret") < 0, "envelope hides the link and token")
+	check(single.open_envelope("secret", nonce, sealed) == "blazium://library", "matching envelope opens")
+	check(single.open_envelope("secret", nonce, single.seal("secret", nonce, "SHOW")) == "SHOW", "sealed show opens")
+	check(single.open_envelope("other", nonce, sealed) == "", "wrong token is ignored")
+	var other_nonce: PackedByteArray = Crypto.new().generate_random_bytes(32)
+	check(single.open_envelope("secret", other_nonce, sealed) == "", "replayed envelope is ignored")
+	check(single.open_envelope("secret", nonce, "secret SHOW") == "", "plaintext command is ignored")
+	check(single.open_envelope("secret", nonce, sealed.substr(0, sealed.length() - 2) + "00") == "", "tampered envelope is ignored")
+	check(single.seal("secret", nonce, "rm -rf") == "", "only allowed commands are sealed")
 	check(external.allowed("https://blazium.games/login"), "service host opens")
 	check(external.allowed("blazium://library"), "blazium scheme opens")
 	check(not external.allowed("https://evil.example/login"), "other hosts stay closed")
 	check(not external.allowed("http://blazium.games/login"), "plain http stays closed")
+	check(external.allowed("https://blazium.games/connect/0b3a2c5e-1111-4222-8333-444455556666"), "the sign-in page opens")
+	check(external.allowed("https://login.blazium.online/platforms/0b3a2c5e-1111-4222-8333-444455556666"), "the sign-in service's own page opens")
+	check(not external.allowed("https://login.blazium.online.evil.example/x"), "a look-alike of the sign-in service stays closed")
+	check(not external.allowed("https://cdn.blazium.online/x"), "the rest of blazium.online stays closed")
+
+
+const SIGN_IN_LINK := "https://blazium.games/connect/0b3a2c5e-1111-4222-8333-444455556666"
+
+
+## Every moment of a sign-in has words, and a link the person can use when no browser opened.
+func _routine_status(session: Node) -> void:
+	check(session.is_routine_update_status("All products up to date"), "up to date is routine")
+	check(session.is_routine_update_status("Checking for updates…"), "checking is routine")
+	check(not session.is_routine_update_status("2 update(s) available"), "an available update is not routine")
+	check(not session.is_routine_update_status("The update tool is not installed. Reinstall the launcher to check for updates."), "an update problem is not routine")
+
+
+func _free_games(session: Node) -> void:
+	check(session.price_is_free({"price_cents": 0}), "a zero price is free")
+	check(session.price_is_free({"data": {"game": {"price_cents": 0, "name": "Retro Snake"}}}), "a zero price inside the listing is free")
+	check(not session.price_is_free({"price_cents": 500}), "a price is not free")
+	check(not session.price_is_free({}), "an empty answer is never free")
+	check(not session.price_is_free({"success": false, "error": "Game not found"}), "a failed lookup is never free")
+	check(not session.price_is_free({"name": "No price field"}), "a listing without a price is never free")
+	check(not session.price_is_free({"price_cents": null}), "a null price is never free")
+
+
+func _login_views(session: Node) -> void:
+	var idle: Dictionary = session.login_view(0, "", "", "", 0, false, "")
+	check(str(idle["button"]) == "Sign in" and idle["link"] == "" and idle["lines"].is_empty() and not bool(idle["cancel"]), "idle shows the Sign in button only")
+	var connecting: Dictionary = session.login_view(1, "", "", "", 0, false, "")
+	check(str(connecting["lines"][0]).find("Contacting") == 0 and bool(connecting["cancel"]) and str(connecting["button"]) == "", "connecting says so and can be cancelled")
+	check(str(session.login_view(2, "", "", "", 0, false, "")["lines"][0]).find("Contacting") == 0, "waiting for the id reads as connecting")
+	var opened: Dictionary = session.login_view(3, SIGN_IN_LINK, "ABCD-EFGH", "https://blazium.games/connect", 600, true, "")
+	check(opened["link"] == SIGN_IN_LINK, "the link is always on the page")
+	check(str(opened["lines"][0]).find("Finish signing in in your browser") == 0, "an opened browser says to finish there")
+	check(opened["code"] == "ABCD-EFGH" and str(opened["lines"][1]).find("https://blazium.games/connect") >= 0 and str(opened["lines"][1]).find("ABCD-EFGH") >= 0, "the short code and where to type it are shown")
+	check(str(opened["lines"][2]).find("10 minutes") >= 0, "the lifetime is shown in minutes")
+	check(str(opened["button"]) == "Get a new link" and bool(opened["cancel"]), "a waiting sign-in can get a new link or be cancelled")
+	var blocked: Dictionary = session.login_view(3, SIGN_IN_LINK, "", "", 0, false, "")
+	check(blocked["link"] == SIGN_IN_LINK and str(blocked["lines"][0]).find("could not open your browser") >= 0, "when no browser opened the page says so and still shows the link")
+	check(blocked["code"] == "" and blocked["lines"].size() == 1, "no code and no lifetime means no extra lines")
+	var minute: Dictionary = session.login_view(3, SIGN_IN_LINK, "", "", 30, true, "")
+	check(str(minute["lines"][1]).find("1 minutes") >= 0, "a short lifetime rounds up to a minute")
+	var no_where: Dictionary = session.login_view(3, SIGN_IN_LINK, "ABCD", "", 0, false, "")
+	check(str(no_where["lines"][1]).find("ABCD") >= 0, "a code without an address still names the code")
+	var held: Dictionary = session.login_view(3, SIGN_IN_LINK, "ABCD", "", 600, true, "", "Accept the updated terms in your browser to finish signing in.")
+	check(held["lines"].has("Accept the updated terms in your browser to finish signing in.") and str(held["button"]) == "Get a new link", "a sign-in held for a website step says which step and stays waiting")
+	check(session.login_view(3, SIGN_IN_LINK, "", "", 0, true, "", "   ")["lines"].size() == 1, "a blank notice adds no line")
+	var failed: Dictionary = session.login_view(5, SIGN_IN_LINK, "ABCD", "", 600, true, "The sign-in link expired. Try again.")
+	check(failed["lines"] == ["The sign-in link expired. Try again."] and str(failed["button"]) == "Try again" and failed["link"] == "", "a failure shows only the reason and Try again")
+	check(session.login_view(5, "", "", "", 0, false, "  ")["button"] == "Sign in", "blank error text is not an error")
+	# Without the host a sign-in says so at once instead of waiting for a timeout.
+	session.start_login()
+	check(str(session.login_error).find("not available") >= 0 and session.login_state == 5, "no host means an immediate, readable failure")
+	check(str(session.current_login_view()["button"]) == "Try again", "the page offers Try again after that failure")
+	# Signed-out status shows no account and no token, whatever was left in memory.
+	session.profile = {"username": "someone", "uid": "u1", "display_name": "Someone", "jwt": "must-not-show"}
+	var status: Dictionary = session.status()
+	check(not bool(status["signed_in"]) and str(status["username"]) == "" and str(status["uid"]) == "", "signed-out status hides the account")
+	check(not str(status).contains("must-not-show"), "status never carries a token")
+	session.sign_out()
+	check(session.profile.is_empty() and session.login_error == "" and session.login_state == 0, "signing out clears the account and the error")
+	check(session.login_url == "" and session.login_code == "" and not session.browser_opened, "signing out clears any sign-in link")
 
 
 func _session(session: Node) -> void:
@@ -400,7 +478,18 @@ func _sweep(installs: Node, session: Node, updates: Node, router: Node) -> void:
 	check(session.error_text({"error": {"message": "nope"}}) == "nope", "dictionary errors show their message")
 	check(session.session_expired({"error": {"code": 4018, "message": "This login is too old to refresh; sign in again"}}), "an expired refresh is recognized")
 	check(session.login_failure_text(0, "denied") == "denied", "a failed sign-in keeps the host error")
+	for waiting_state in [0, 1, 2, 3]:
+		check(session.login_failure_text(waiting_state, "") == "", "state %d with no error is not a failed sign-in" % waiting_state)
+	check(session.login_in_progress(1) and session.login_in_progress(2) and session.login_in_progress(3), "connecting and waiting for the browser are in progress")
+	check(not session.login_in_progress(0) and not session.login_in_progress(4) and not session.login_in_progress(5), "idle, signed in and failed are not in progress")
+	check(session.login_failure_text(5, "") == "Sign-in did not finish. Try again.", "a failed sign-in with no text still says so")
+	check(session.login_failure_text(5, "Blazium host is not available") == "Sign-in did not finish. Try again.", "a missing host reads as an unfinished sign-in")
+	check(session.login_failure_text(5, "Connection timeout") == "Connection timeout", "a timeout keeps its text")
+	check(session.login_failure_text(4, "") == "", "a signed-in state has no failure text")
 	check(session.login_heading().find("Sign in") >= 0, "sign-in has a heading")
+	_login_views(session)
+	_free_games(session)
+	_routine_status(session)
 	check(not session.session_expired({"error": {"message": "disk full"}}), "other errors are not an expired login")
 	var notes: PackedStringArray = updates.product_check_notes([
 		{"product": "launcher", "update_available": true, "error": "catalog unreachable"},
@@ -434,6 +523,9 @@ func _sweep(installs: Node, session: Node, updates: Node, router: Node) -> void:
 	check(remote.should_register_user_scheme("Linux", 1000), "the desktop user registers the scheme")
 	check(not remote.should_register_user_scheme("Linux", 0), "root does not register the scheme")
 	check(not remote.should_register_user_scheme("Windows", 1), "windows does not call xdg-mime")
+	check(remote.advertised_port(39220, 39221) == 39221, "the remote file names the port that is really listening")
+	check(remote.advertised_port(39220, 0) == 39220, "a server that is not up keeps the configured port")
+	check(remote.advertised_port(39220, 70000) == 39220, "an impossible port is ignored")
 	var confirm: Node = root.get_node("Confirm")
 	var first: Dictionary = confirm.ask("one", "First", "keep me", func () -> void:
 		pass)

@@ -2,6 +2,9 @@ extends Node
 ## Player tools only, localhost. Confirm before purchase, top-up, redeem, friend requests, sends, and invites.
 
 const TOOLS := [
+	["sign_in", "Start signing in and return the link and short code. The person finishes in a browser. wait_seconds waits for them", {"open_browser": "boolean", "wait_seconds": "integer"}],
+	["session", "Whether someone is signed in, who, and the sign-in link while one is open. Never returns a token", {}],
+	["sign_out", "Sign out and delete the kept session", {}],
 	["search", "Search the catalog", {"q": "string"}],
 	["open_listing", "Open a game listing", {"game_uid": "string"}],
 	["library", "List owned games", {}],
@@ -50,8 +53,40 @@ func tool_names() -> PackedStringArray:
 	return names
 
 
+## Starts a sign-in and hands back the link and short code, so a person on another screen can
+## finish it. With wait_seconds it then waits for them. It never reports a token.
+func _sign_in(open_browser: bool, wait_seconds: int) -> Dictionary:
+	if Session.is_authenticated():
+		return {"ok": true, "signed_in": true, "session": Session.status()}
+	Session.start_login(open_browser)
+	var waited := 0.0
+	while waited < 20.0 and Session.login_url == "" and Session.login_error == "":
+		await get_tree().create_timer(0.25).timeout
+		waited += 0.25
+	if Session.login_error != "":
+		return {"ok": false, "error": Session.login_error}
+	if Session.login_url == "":
+		return {"ok": false, "error": "The sign-in service did not answer. Try again."}
+	var waited_for_person := 0.0
+	while waited_for_person < float(wait_seconds) and not Session.is_authenticated() and Session.login_error == "":
+		await get_tree().create_timer(1.0).timeout
+		waited_for_person += 1.0
+	if Session.is_authenticated():
+		return {"ok": true, "signed_in": true, "session": Session.status()}
+	if Session.login_error != "":
+		return {"ok": false, "error": Session.login_error}
+	return {"ok": true, "signed_in": false, "session": Session.status(), "message": "Open the link and sign in, then call session to see when it is done."}
+
+
 func _run(args: Dictionary, name: String) -> Dictionary:
 	match name:
+		"sign_in":
+			return await _sign_in(bool(args.get("open_browser", true)), clampi(int(args.get("wait_seconds", 0)), 0, 600))
+		"session":
+			return {"ok": true, "session": Session.status()}
+		"sign_out":
+			Session.sign_out()
+			return {"ok": true, "session": Session.status()}
 		"search":
 			return Session.search_games(str(args.get("q", "")))
 		"open_listing":

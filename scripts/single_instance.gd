@@ -1,13 +1,26 @@
 extends Node
 ## Second launcher forwards SHOW or a blazium:// URI, then exits. Port 39219.
+## The token never crosses the socket. Any local account can hold the port, so
+## the listener speaks first and proves it can read the owner-only token file;
+## the second launcher writes nothing until that proof checks out, and then
+## sends the command encrypted and authenticated under that connection's nonce.
 
 const PORT := 39219
 const HOST := "127.0.0.1"
 const TOKEN_PATH := "user://launcher_ipc.token"
 const OwnerOnlyFile := preload("res://scripts/owner_only_file.gd")
 
+const PROTOCOL := "BLZ-IPC1"
+const NONCE_BYTES := 32
+const IV_BYTES := 16
+const MAX_COMMAND_BYTES := 8192
+const MAX_LINE_BYTES := 4 * MAX_COMMAND_BYTES
+const MAX_PEERS := 8
+const PEER_TIMEOUT_MSEC := 5000
+const GREETING_TIMEOUT_MSEC := 2000
+
 var _server: TCPServer
-var _peers: Array[StreamPeerTCP] = []
+var _peers: Array[Dictionary] = []
 var _token := ""
 
 
@@ -31,25 +44,50 @@ func _ensure_only() -> bool:
 
 
 func _process(_delta: float) -> void:
-	if _server != null and _server.is_connection_available():
-		var peer := _server.take_connection()
-		if peer:
-			_peers.append(peer)
-	var still: Array[StreamPeerTCP] = []
-	for peer in _peers:
+	if _server != null:
+		while _server.is_connection_available():
+			var peer := _server.take_connection()
+			if peer == null:
+				break
+			if _token.is_empty():
+				peer.disconnect_from_host()
+				continue
+			if _peers.size() >= MAX_PEERS:
+				var oldest: StreamPeerTCP = _peers.pop_front()["peer"]
+				oldest.disconnect_from_host()
+			var nonce := Crypto.new().generate_random_bytes(NONCE_BYTES)
+			peer.put_data((greeting(_token, nonce, peer.get_connected_port()) + "\n").to_utf8_buffer())
+			_peers.append({"peer": peer, "nonce": nonce, "buf": PackedByteArray(), "born": Time.get_ticks_msec()})
+	var still: Array[Dictionary] = []
+	for entry in _peers:
+		var peer: StreamPeerTCP = entry["peer"]
 		peer.poll()
-		if peer.get_status() == StreamPeerTCP.STATUS_CONNECTED:
-			if peer.get_available_bytes() > 0:
-				var msg := peer.get_utf8_string(mini(peer.get_available_bytes(), 4096)).strip_edges()
-				_handle(msg)
-			still.append(peer)
-		elif peer.get_status() == StreamPeerTCP.STATUS_CONNECTING:
-			still.append(peer)
+		var status := peer.get_status()
+		if status != StreamPeerTCP.STATUS_CONNECTED and status != StreamPeerTCP.STATUS_CONNECTING:
+			continue
+		if Time.get_ticks_msec() - int(entry["born"]) > PEER_TIMEOUT_MSEC:
+			peer.disconnect_from_host()
+			continue
+		var buf: PackedByteArray = entry["buf"]
+		var available := peer.get_available_bytes()
+		if available > 0:
+			var got: Array = peer.get_partial_data(mini(available, MAX_LINE_BYTES + 1))
+			if int(got[0]) == OK:
+				buf.append_array(got[1])
+			entry["buf"] = buf
+		var end := buf.find(10)
+		if end < 0:
+			if buf.size() > MAX_LINE_BYTES:
+				peer.disconnect_from_host()
+			else:
+				still.append(entry)
+			continue
+		peer.disconnect_from_host()
+		_handle(open_envelope(_token, entry["nonce"], buf.slice(0, end).get_string_from_utf8()))
 	_peers = still
 
 
-func _handle(msg: String) -> void:
-	var command := accept_command(_token, msg)
+func _handle(command: String) -> void:
 	if command == "SHOW":
 		Shell.focus_window()
 		return
@@ -57,18 +95,101 @@ func _handle(msg: String) -> void:
 		UriRouter.open_uri(command)
 
 
-func accept_command(token: String, msg: String) -> String:
-	if token.is_empty() or msg.is_empty():
-		return ""
-	var parts := msg.split(" ", false, 1)
-	if parts.size() != 2 or parts[0] != token:
-		return ""
-	var command := parts[1].strip_edges()
-	if command == "SHOW":
-		return command
-	if command.begins_with("blazium://") and command.length() < 2048:
-		return command
+func allowed_command(command: String) -> String:
+	var text := command.strip_edges()
+	if text == "SHOW":
+		return text
+	if text.begins_with("blazium://") and text.length() < 2048:
+		return text
 	return ""
+
+
+func greeting(token: String, nonce: PackedByteArray, client_port: int) -> String:
+	if token.is_empty() or nonce.size() != NONCE_BYTES:
+		return ""
+	return "%s %s %s" % [PROTOCOL, nonce.hex_encode(), _server_proof(token, nonce, client_port).hex_encode()]
+
+
+## Returns the listener's nonce when the greeting proves it holds the token for
+## this connection, or an empty array.
+func verify_greeting(token: String, line: String, client_port: int) -> PackedByteArray:
+	var none := PackedByteArray()
+	if token.is_empty():
+		return none
+	var parts := line.strip_edges().split(" ", false)
+	if parts.size() != 3 or parts[0] != PROTOCOL:
+		return none
+	var nonce := _unhex(parts[1])
+	var proof := _unhex(parts[2])
+	if nonce.size() != NONCE_BYTES or proof.is_empty():
+		return none
+	if not Crypto.new().constant_time_compare(proof, _server_proof(token, nonce, client_port)):
+		return none
+	return nonce
+
+
+func seal(token: String, nonce: PackedByteArray, command: String) -> String:
+	var plain := allowed_command(command).to_utf8_buffer()
+	if token.is_empty() or nonce.size() != NONCE_BYTES or plain.is_empty() or plain.size() > MAX_COMMAND_BYTES:
+		return ""
+	var iv := Crypto.new().generate_random_bytes(IV_BYTES)
+	var pad := 16 - plain.size() % 16
+	for i in pad:
+		plain.append(pad)
+	var aes := AESContext.new()
+	if aes.start(AESContext.MODE_CBC_ENCRYPT, _cipher_key(token, nonce), iv) != OK:
+		return ""
+	var sealed := aes.update(plain)
+	aes.finish()
+	var mac := _client_proof(token, nonce, iv, sealed)
+	return "%s %s %s %s" % [PROTOCOL, iv.hex_encode(), sealed.hex_encode(), mac.hex_encode()]
+
+
+## Returns the allowed command inside an envelope sealed for this connection's
+## nonce, or "".
+func open_envelope(token: String, nonce: PackedByteArray, line: String) -> String:
+	if token.is_empty() or nonce.size() != NONCE_BYTES:
+		return ""
+	var parts := line.strip_edges().split(" ", false)
+	if parts.size() != 4 or parts[0] != PROTOCOL:
+		return ""
+	var iv := _unhex(parts[1])
+	var sealed := _unhex(parts[2])
+	var mac := _unhex(parts[3])
+	if iv.size() != IV_BYTES or sealed.is_empty() or sealed.size() % 16 != 0 or mac.is_empty():
+		return ""
+	if not Crypto.new().constant_time_compare(mac, _client_proof(token, nonce, iv, sealed)):
+		return ""
+	var aes := AESContext.new()
+	if aes.start(AESContext.MODE_CBC_DECRYPT, _cipher_key(token, nonce), iv) != OK:
+		return ""
+	var plain := aes.update(sealed)
+	aes.finish()
+	var pad := int(plain[plain.size() - 1])
+	if pad < 1 or pad > 16:
+		return ""
+	return allowed_command(plain.slice(0, plain.size() - pad).get_string_from_utf8())
+
+
+func _server_proof(token: String, nonce: PackedByteArray, client_port: int) -> PackedByteArray:
+	var msg := ("%s/server/%d/" % [PROTOCOL, client_port]).to_utf8_buffer() + nonce
+	return Crypto.new().hmac_digest(HashingContext.HASH_SHA256, token.to_utf8_buffer(), msg)
+
+
+func _client_proof(token: String, nonce: PackedByteArray, iv: PackedByteArray, sealed: PackedByteArray) -> PackedByteArray:
+	var msg := ("%s/client/" % PROTOCOL).to_utf8_buffer() + nonce + iv + sealed
+	return Crypto.new().hmac_digest(HashingContext.HASH_SHA256, token.to_utf8_buffer(), msg)
+
+
+func _cipher_key(token: String, nonce: PackedByteArray) -> PackedByteArray:
+	var msg := ("%s/key/" % PROTOCOL).to_utf8_buffer() + nonce
+	return Crypto.new().hmac_digest(HashingContext.HASH_SHA256, token.to_utf8_buffer(), msg)
+
+
+func _unhex(text: String) -> PackedByteArray:
+	if text.is_empty() or text.length() % 2 != 0 or not text.is_valid_hex_number(false):
+		return PackedByteArray()
+	return text.hex_decode()
 
 
 func _load_or_create_token() -> String:
@@ -95,15 +216,47 @@ func command_message(args: PackedStringArray) -> String:
 
 
 func _forward_and_quit() -> void:
-	var peer := StreamPeerTCP.new()
-	peer.connect_to_host(HOST, PORT)
-	var ticks := 0
-	while peer.get_status() == StreamPeerTCP.STATUS_CONNECTING and ticks < 50:
-		peer.poll()
-		OS.delay_msec(20)
-		ticks += 1
 	var msg := command_message(OS.get_cmdline_user_args() + OS.get_cmdline_args())
-	var token := OwnerOnlyFile.read(TOKEN_PATH).strip_edges()
-	if peer.get_status() == StreamPeerTCP.STATUS_CONNECTED and not token.is_empty():
-		peer.put_data(("%s %s" % [token, msg]).to_utf8_buffer())
+	if _token.is_empty() or not _forward(msg):
+		var text := "Could not confirm that the program on port %d is this account's Blazium launcher, so nothing was sent to it." % PORT
+		printerr(text)
+		if DisplayServer.get_name() != "headless":
+			OS.alert(text, "Blazium Games")
+		get_tree().quit(1)
+		return
 	get_tree().quit(0)
+
+
+func _forward(msg: String) -> bool:
+	var peer := StreamPeerTCP.new()
+	if peer.connect_to_host(HOST, PORT) != OK:
+		return false
+	var buf := PackedByteArray()
+	var waited := 0
+	while waited < GREETING_TIMEOUT_MSEC:
+		peer.poll()
+		var status := peer.get_status()
+		if status == StreamPeerTCP.STATUS_CONNECTED and peer.get_available_bytes() > 0:
+			var got: Array = peer.get_partial_data(mini(peer.get_available_bytes(), 1024))
+			if int(got[0]) != OK:
+				break
+			buf.append_array(got[1])
+			var end := buf.find(10)
+			if end >= 0:
+				var nonce := verify_greeting(_token, buf.slice(0, end).get_string_from_utf8(), peer.get_local_port())
+				if nonce.is_empty():
+					break
+				var envelope := seal(_token, nonce, msg)
+				if envelope.is_empty():
+					break
+				var sent := peer.put_data((envelope + "\n").to_utf8_buffer()) == OK
+				peer.disconnect_from_host()
+				return sent
+			if buf.size() > 1024:
+				break
+		elif status != StreamPeerTCP.STATUS_CONNECTED and status != StreamPeerTCP.STATUS_CONNECTING:
+			break
+		OS.delay_msec(20)
+		waited += 20
+	peer.disconnect_from_host()
+	return false

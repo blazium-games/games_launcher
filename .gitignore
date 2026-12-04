@@ -6,3 +6,8 @@ export/
 *.pck
 *.zip
 launcher_remote.json
+.pytest_cache/
+__pycache__/
+*.pyc
+packaging/windows/Output/
+packaging/linux/nfpm.generated.yaml

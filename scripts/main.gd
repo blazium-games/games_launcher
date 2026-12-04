@@ -495,12 +495,8 @@ func _home() -> void:
 	if not Session.is_authenticated():
 		_login()
 		return
-	var featured := _shelf_rows("featured")
-	if not featured.is_empty() and featured[0] is Dictionary:
-		_hero(featured[0])
-		if featured.size() > 1:
-			_shelf_grid("Featured", featured.slice(1))
-	var shelves := [
+	var shelves: Array = []
+	for item in [
 		["new", "New"],
 		["recently_updated", "Recently updated"],
 		["made_with_blazium", "Made with Blazium"],
@@ -510,15 +506,36 @@ func _home() -> void:
 		["tools_and_assets", "Tools, mods and assets"],
 		["tonight", "Something for tonight"],
 		["unheard_of", "Unheard of"],
-	]
-	for item in shelves:
-		var rows := _shelf_rows(str(item[0]))
-		if rows.is_empty():
-			continue
-		_shelf_grid(str(item[1]), rows)
+	]:
+		shelves.append([item[1], _shelf_rows(str(item[0]))])
+	var split := hero_split(_shelf_rows("featured"), shelves)
+	var hero: Dictionary = split["hero"]
+	if not hero.is_empty():
+		_hero(hero)
+	var featured: Array = split["featured"]
+	if not featured.is_empty():
+		_shelf_grid("Featured", featured)
+	for item in split["shelves"]:
+		if not (item[1] as Array).is_empty():
+			_shelf_grid(str(item[0]), item[1])
 	if _body.get_child_count() == 0:
-		_body.add_child(Brand.label("Nothing to show right now.", "Muted"))
+		_body.add_child(Brand.label("Nothing to show right now. Search for a game, or check your connection and open Home again.", "Muted"))
 
+
+## The hero and what is left of each shelf. With nothing featured, the first game of the first shelf that
+## has one becomes the hero, so Home never opens on an empty hero while other shelves have games.
+static func hero_split(featured: Array, shelves: Array) -> Dictionary:
+	if not featured.is_empty() and featured[0] is Dictionary:
+		return {"hero": featured[0], "featured": featured.slice(1), "shelves": shelves}
+	var left: Array = []
+	var hero: Dictionary = {}
+	for item in shelves:
+		var rows: Array = item[1]
+		if hero.is_empty() and not rows.is_empty() and rows[0] is Dictionary:
+			hero = rows[0]
+			rows = rows.slice(1)
+		left.append([item[0], rows])
+	return {"hero": hero, "featured": [], "shelves": left}
 
 func _shelf_rows(kind: String) -> Array:
 	var rows := _rows(Session.shelf(kind), ["games", "items"])

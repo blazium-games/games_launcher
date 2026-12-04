@@ -569,6 +569,25 @@ func _sweep(installs: Node, session: Node, updates: Node, router: Node) -> void:
 			friend_calls += 1
 	check(friend_calls == 1, "friend checks do not fetch on every line")
 	check(session.friend_action_status({"success": false, "error": {"message": "no"}}, false).find("no") >= 0, "decline errors are shown")
+	# Home never opens on an empty hero while some shelf has games.
+	var main_script := load("res://scripts/main.gd")
+	var shelf_rows := [["New", [{"uid": "a"}, {"uid": "b"}]], ["Community", [{"uid": "c"}]]]
+	var with_featured: Dictionary = main_script.hero_split([{"uid": "f1"}, {"uid": "f2"}], shelf_rows)
+	check(str(with_featured["hero"].get("uid")) == "f1" and with_featured["featured"].size() == 1, "the first featured game is the hero")
+	check((with_featured["shelves"][0][1] as Array).size() == 2, "shelves are untouched when something is featured")
+	var no_featured: Dictionary = main_script.hero_split([], shelf_rows)
+	check(str(no_featured["hero"].get("uid")) == "a", "with nothing featured the first shelf game is the hero")
+	check((no_featured["shelves"][0][1] as Array).size() == 1 and no_featured["featured"].is_empty(), "the hero is not shown twice")
+	var nothing: Dictionary = main_script.hero_split([], [["New", []], ["Community", []]])
+	check((nothing["hero"] as Dictionary).is_empty(), "no games anywhere gives no hero")
+	# A game whose owner is not known is asked for with "-", never an empty owner that the router redirects.
+	session._owners = {"known": "ada"}
+	check(session.owner_segment("known") == "ada", "a known owner is used in the listing address")
+	session._owners["unknown-owner-game"] = ""
+	session._scripted = {"get_library": {"success": true, "data": {"library": []}}}
+	session.invalidate_library()
+	check(session.owner_segment("not-seen-anywhere") == "-", "an unknown owner becomes the any-owner segment")
+	session._owners = {}
 	# Removing a friend, or taking back a request, asks the host once and forgets the cached list.
 	session._host_log = []
 	session._friends_loaded = true

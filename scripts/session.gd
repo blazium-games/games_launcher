@@ -338,7 +338,7 @@ func write_review(game_uid: String, enjoyed: bool, quality: int, with_friends: b
 	return payload(call_host("write_review", [game_uid, enjoyed, quality, with_friends, text]))
 
 
-const GAME_MISMATCH_TEXT := "The launcher cannot do that for this game right now. Use the report button inside the game, or write to the developer from the game page on blazium.games."
+const GAME_MISMATCH_TEXT := "This version of the launcher can only report bugs for the game it is connected to. Update the launcher, or use the report button inside the game."
 
 
 func report_bug(game_uid: String, message: String) -> Dictionary:
@@ -416,6 +416,12 @@ func owner_name(game_uid: String) -> String:
 	return str(_owners.get(game_uid, ""))
 
 
+## The owner part of a listing address. The service accepts "-" when only the game uid is known, so a game the launcher has not seen in a search or the library still opens instead of being redirected.
+func owner_segment(game_uid: String) -> String:
+	var name := owner_name(game_uid)
+	return name if name != "" else "-"
+
+
 func listing(game_uid: String) -> Dictionary:
 	invalidate_library()
 	var lib := library()
@@ -437,13 +443,13 @@ func listing(game_uid: String) -> Dictionary:
 func overview(game_uid: String) -> Dictionary:
 	if ui_preview and _preview != null:
 		return _preview.overview(game_uid)
-	return payload(call_host("get_game_overview", [owner_name(game_uid), game_uid]))
+	return payload(call_host("get_game_overview", [owner_segment(game_uid), game_uid]))
 
 
 func changelog(game_uid: String) -> Dictionary:
 	if ui_preview and _preview != null:
 		return _preview.changelog(game_uid)
-	return payload(call_host("get_game_changelog", [owner_name(game_uid), game_uid]))
+	return payload(call_host("get_game_changelog", [owner_segment(game_uid), game_uid]))
 
 
 func play_seconds(game_uid: String) -> int:

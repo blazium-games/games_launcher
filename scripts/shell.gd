@@ -105,7 +105,7 @@ func show_redeem(code: String) -> void:
 
 ## Where a helper window opens: beside the launcher on the same screen, never on another monitor and
 ## never off the usable area. Right of the launcher if it fits, else left, else centred on the screen.
-static func window_spot(main_rect: Rect2i, size: Vector2i, usable: Rect2i) -> Vector2i:
+static func window_spot(main_rect: Rect2i, size: Vector2i, usable: Rect2i, other: Rect2i = Rect2i()) -> Vector2i:
 	var gap := 12
 	var x := main_rect.end.x + gap
 	if x + size.x > usable.end.x:
@@ -113,7 +113,16 @@ static func window_spot(main_rect: Rect2i, size: Vector2i, usable: Rect2i) -> Ve
 	if x < usable.position.x:
 		x = usable.position.x + maxi(0, (usable.size.x - size.x) / 2)
 	var y := clampi(main_rect.position.y, usable.position.y, maxi(usable.position.y, usable.end.y - size.y))
-	return Vector2i(x, y)
+	var spot := Vector2i(x, y)
+	# Another helper window already sits there: go beside it if there is room, else step down and right.
+	if other.has_area() and Rect2i(spot, size).intersects(other):
+		var beside := other.end.x + gap
+		if beside + size.x <= usable.end.x:
+			spot.x = beside
+		else:
+			spot.x = clampi(spot.x + 40, usable.position.x, maxi(usable.position.x, usable.end.x - size.x))
+			spot.y = clampi(spot.y + 40, usable.position.y, maxi(usable.position.y, usable.end.y - size.y))
+	return spot
 
 
 ## Shows a helper window. The first time it also puts it next to the launcher, and an open one is
@@ -125,7 +134,9 @@ func _reveal(win: Window) -> void:
 		var usable := DisplayServer.screen_get_usable_rect(screen)
 		win.current_screen = screen
 		win.size = Vector2i(mini(win.size.x, usable.size.x), mini(win.size.y, usable.size.y))
-		win.position = window_spot(Rect2i(main.position, main.size), win.size, usable)
+		var neighbour: Window = _chats if win == _friends else _friends
+		var other := Rect2i(neighbour.position, neighbour.size) if neighbour != null and neighbour.visible else Rect2i()
+		win.position = window_spot(Rect2i(main.position, main.size), win.size, usable, other)
 	win.show()
 	if win.mode == Window.MODE_MINIMIZED:
 		win.mode = Window.MODE_WINDOWED

@@ -9,6 +9,7 @@ var _polls: int = 0
 var _after_pay: Dictionary = {}
 var _install_uid: String = ""
 var _game_update_timer: Timer
+var _page: String = ""
 
 
 func _ready() -> void:
@@ -44,6 +45,7 @@ func _ready() -> void:
 	Shell.navigate.connect(_show)
 	Session.login_url_ready.connect(_on_login_url)
 	Session.login_state_changed.connect(_on_login_state)
+	Session.signed_out.connect(_on_signed_out)
 	IrcClient.status.connect(func (text: String) -> void:
 		_status.text = text
 	)
@@ -60,6 +62,9 @@ func _ready() -> void:
 		_show("login", {})
 	if LauncherUpdates:
 		LauncherUpdates.status_changed.connect(func (message: String) -> void:
+			# The sign-in page keeps its own heading; only a routine update-check message is held back.
+			if _page == "login" and Session.is_routine_update_status(message):
+				return
 			_status.text = message
 		)
 		LauncherUpdates.check_and_prompt(false)
@@ -73,6 +78,7 @@ func _ready() -> void:
 
 func _show(page: String, extra: Dictionary) -> void:
 	_clear()
+	_page = page
 	match page:
 		"notice":
 			_status.text = str(extra.get("text", ""))
@@ -115,37 +121,69 @@ func _show(page: String, extra: Dictionary) -> void:
 func _on_login_url(url: String) -> void:
 	if url.is_empty():
 		return
-	_status.text = "Continue in the browser"
-	_body.add_child(_line(url))
-	_login_link_actions(url)
+	if _page == "login":
+		_show("login", {})
 
 
 func _on_login_state(state: int, error: String) -> void:
 	if state == 4:
 		return
-	var text := Session.login_failure_text(state, error)
-	if text == "":
-		text = Session.login_error
+	# A failure shows the sign-in page wherever the person is. Progress only redraws the page they
+	# are already on, so the link, the code and the buttons always match what the host is doing.
+	var failed := Session.login_failure_text(state, error) != "" or Session.login_error != ""
+	if _page == "login" or failed:
+		_show("login", {})
+
+
+func _on_signed_out() -> void:
 	_show("login", {})
-	if text != "":
-		_status.text = text
 
 
+## The sign-in page draws Session.current_login_view() and nothing else. The link is a read-only
+## field the person can select and copy, so a launcher that cannot open a browser still gets them in.
 func _login() -> void:
-	_status.text = Session.login_heading()
-	if Session.login_error != "":
-		_body.add_child(_line(Session.login_error))
-	if Session.login_url != "":
-		_body.add_child(_line(Session.login_url))
-		_login_link_actions(Session.login_url)
-	var button := Button.new()
-	button.text = "Try again" if Session.login_error != "" else "Sign in"
-	button.pressed.connect(func () -> void:
-		Session.login_error = ""
-		Session.start_login()
-		_status.text = "Continue in the browser" if Session.login_url != "" else "Waiting for the browser"
-	)
-	_body.add_child(button)
+	var view := Session.current_login_view()
+	_status.text = str(view["heading"])
+	for text in view["lines"]:
+		_body.add_child(_line(str(text)))
+	var link := str(view["link"])
+	if link != "":
+		var field := LineEdit.new()
+		field.text = link
+		field.editable = false
+		field.select_all_on_focus = true
+		field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		field.name = "SignInLink"
+		_body.add_child(field)
+		_login_link_actions(link)
+	var short_code := str(view["code"])
+	if short_code != "":
+		var big := Label.new()
+		big.text = short_code
+		big.name = "SignInCode"
+		big.add_theme_font_size_override("font_size", 28)
+		_body.add_child(big)
+	var row := HBoxContainer.new()
+	var label := str(view["button"])
+	if label != "":
+		var button := Button.new()
+		button.text = label
+		button.name = "SignInButton"
+		button.pressed.connect(func () -> void:
+			Session.start_login()
+			_show("login", {})
+		)
+		row.add_child(button)
+	if bool(view["cancel"]):
+		var cancel := Button.new()
+		cancel.text = "Cancel"
+		cancel.name = "SignInCancel"
+		cancel.pressed.connect(func () -> void:
+			Session.cancel_login()
+		)
+		row.add_child(cancel)
+	if row.get_child_count() > 0:
+		_body.add_child(row)
 
 
 func _login_link_actions(url: String) -> void:
@@ -159,7 +197,10 @@ func _login_link_actions(url: String) -> void:
 	var again := Button.new()
 	again.text = "Open again"
 	again.pressed.connect(func () -> void:
-		if not External.open(url):
+		if External.open(url):
+			Session.browser_opened = true
+			_status.text = "Opened in your browser"
+		else:
 			_status.text = "No browser opened. Copy the link and open it yourself."
 	)
 	row.add_child(copy)
@@ -288,6 +329,13 @@ func _profile() -> void:
 			LauncherUpdates.check_and_prompt(true)
 	)
 	_body.add_child(updates)
+	var sign_out := Button.new()
+	sign_out.text = "Sign out"
+	sign_out.name = "SignOutButton"
+	sign_out.pressed.connect(func () -> void:
+		Session.sign_out()
+	)
+	_body.add_child(sign_out)
 
 
 func _search(query: String) -> void:
@@ -322,8 +370,8 @@ func _listing(uid: String, launch_if_owned: bool) -> void:
 	_body.add_child(_line("Price %s" % _money(_int_field(body, ["price_cents"]))))
 	_editions(body)
 	_changelog(uid, body, snap.get("changelog", {}))
-	if bool(snap.get("owned", false)):
-		_status.text = "%s — in your library" % name
+	if bool(snap.get("owned", false)) or bool(snap.get("free", false)):
+		_status.text = "%s — in your library" % name if bool(snap.get("owned", false)) else "%s — free to play" % name
 		if launch_if_owned and Installs.is_installed(uid):
 			Installs.launch(uid)
 		_action("Play", func () -> void:
@@ -356,7 +404,7 @@ func _user(username: String) -> void:
 func _install(uid: String, channel: String) -> void:
 	_status.text = "Installing"
 	_install_uid = uid
-	if not Session.owns(uid):
+	if not Session.may_play(uid):
 		_status.text = "Buy this game before installing"
 		_action("Buy", func () -> void:
 			Shell.show_checkout(uid)
@@ -411,7 +459,7 @@ func _checkout(uid: String) -> void:
 
 func _play(uid: String) -> void:
 	_status.text = "Play"
-	if Session.owns(uid):
+	if Session.may_play(uid):
 		_body.add_child(_line("Status: %s" % Installs.status(uid)))
 		var offer := Installs.offer_for(uid)
 		if not offer.is_empty():
@@ -599,8 +647,8 @@ func _quote_actions(uid: String, kind: String, amount: int, title: String, detai
 		if cents == 0:
 			_status.text = "Wallet balance already covers this total"
 			return
-		var detail := "%s %s" % [Session.purchase_confirm_text(total, "This opens the live Checkout page."), Session.card_checkout_text(cents)]
-		Confirm.ask("top_up", title, detail, func () -> void:
+		var card_detail := "%s %s" % [Session.purchase_confirm_text(total, "This opens the live Checkout page."), Session.card_checkout_text(cents)]
+		Confirm.ask("top_up", title, card_detail, func () -> void:
 			var created := Session.create_top_up(cents)
 			var url := str(created.get("checkout_url", ""))
 			if url.is_empty():

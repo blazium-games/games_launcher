@@ -10,6 +10,20 @@ permissions:
   contents: read
 
 jobs:
+  # MAJOR.MINOR comes from VERSION_BASE and the patch counts commits since it last changed, so
+  # every push to main has a version nobody has shipped before.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Compute version
+        id: v
+        run: python3 ci/version.py compute --github-output
+
   check:
     runs-on: ubuntu-latest
     steps:
@@ -51,7 +65,7 @@ jobs:
 
   export:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: check
+    needs: [check, version]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -130,6 +144,8 @@ jobs:
       - name: Download chauffeur
         if: steps.host.outputs.ready == 'true'
         shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           if command -v python3 >/dev/null 2>&1; then
@@ -140,7 +156,7 @@ jobs:
           mkdir -p export
           "$PY" ci/fetch_chauffeur.py --platform "${{ matrix.chauffeur_platform }}" --name "${{ matrix.chauffeur_name }}" --out "export/${{ matrix.chauffeur_name }}"
           test -f "export/${{ matrix.chauffeur_name }}"
-          printf '0.1.0\n' > export/VERSION
+          printf '%s\n' "${VERSION}" > export/VERSION
 
       - name: Download blazium-cli and crash reporter
         if: steps.host.outputs.ready == 'true'
@@ -160,6 +176,13 @@ jobs:
             "$PY" ci/fetch_latest_crash_reporter.py --platform linux --arch x86_64 --out export/crash_reporter
           fi
 
+      - name: Stamp version
+        if: steps.host.outputs.ready == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: python3 ci/version.py stamp "${VERSION}" || python ci/version.py stamp "${VERSION}"
+
       - name: Export
         if: steps.host.outputs.ready == 'true'
         shell: bash
@@ -178,26 +201,116 @@ jobs:
             --preset '${{ matrix.preset }}' --out '${{ matrix.out }}'
           test -f "${{ matrix.out }}"
 
+      # Start the exported launcher the way a user's machine does. This is what was missing
+      # when 0.2.1 shipped a launcher that exited with "Cannot open file res://scenes/boot.tscn".
+      # The engine reads files from the working directory when the pack lacks them, so the
+      # check runs from an empty folder, with an empty profile, and with no display.
+      - name: Smoke test the exported launcher
+        if: steps.host.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe="$(pwd)/${{ matrix.out }}"
+          work="$(mktemp -d)"
+          cd "$work"
+          if HOME="$work" APPDATA="$work" "$exe" --headless --ensure-launcher-remote; then
+            echo "The exported launcher started and exited cleanly."
+          else
+            code=$?
+            if [ "${code}" -ge 128 ]; then
+              # A crash of the engine itself on the runner (no GPU or display libraries) says
+              # nothing about the pack. The broken pack exits with 1.
+              echo "::warning::The exported launcher crashed on this runner (exit ${code}); the pack could not be checked here."
+            else
+              echo "The exported launcher failed to start (exit ${code}). Its scenes are probably missing from the pack." >&2
+              exit 1
+            fi
+          fi
+
       - uses: actions/upload-artifact@v4
         if: steps.host.outputs.ready == 'true'
         with:
           name: export-${{ matrix.platform }}
           path: export/**
 
+  # The signing action is a container action, so it runs on Linux. This job signs the two
+  # Windows programs the installer carries that the engine and the CLI projects do not sign
+  # (the launcher and chauffeur). Windows then scans fewer unknown files on first start, and
+  # the installer does not sit behind an unsigned program. It waits for approval.
+  sign-binaries:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [export, version]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: export-windows
+          path: export
+      - name: Check signing secrets
+        env:
+          ES_USERNAME: ${{ secrets.ES_USERNAME }}
+          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
+          CREDENTIAL_ID: ${{ secrets.CREDENTIAL_ID }}
+          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -z "${ES_USERNAME}" ] && missing="${missing} ES_USERNAME"
+          [ -z "${ES_PASSWORD}" ] && missing="${missing} ES_PASSWORD"
+          [ -z "${CREDENTIAL_ID}" ] && missing="${missing} CREDENTIAL_ID"
+          [ -z "${ES_TOTP_SECRET}" ] && missing="${missing} ES_TOTP_SECRET"
+          if [ -n "$missing" ]; then
+            echo "Signing secrets are missing:${missing}" >&2
+            exit 1
+          fi
+      # v6. Pinned so a retagged release cannot receive the signing secrets.
+      - uses: bioblaze/sslcom-code-signer@57740ed8de661c667ea10e29fca4b1dab12ad560
+        with:
+          command: sign
+          username: ${{ secrets.ES_USERNAME }}
+          password: ${{ secrets.ES_PASSWORD }}
+          credential_id: ${{ secrets.CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ES_TOTP_SECRET }}
+          file_path: export/BlaziumLauncher.exe
+          output_path: signed
+          environment_name: PROD
+      - uses: bioblaze/sslcom-code-signer@57740ed8de661c667ea10e29fca4b1dab12ad560
+        with:
+          command: sign
+          username: ${{ secrets.ES_USERNAME }}
+          password: ${{ secrets.ES_PASSWORD }}
+          credential_id: ${{ secrets.CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ES_TOTP_SECRET }}
+          file_path: export/chauffeur.exe
+          output_path: signed
+          environment_name: PROD
+      - name: Check the signed files
+        run: |
+          set -euo pipefail
+          test -s signed/BlaziumLauncher.exe
+          test -s signed/chauffeur.exe
+          # Signing appends to the file, so a signed program is larger than the unsigned one.
+          test "$(stat -c %s signed/BlaziumLauncher.exe)" -gt "$(stat -c %s export/BlaziumLauncher.exe)"
+          test "$(stat -c %s signed/chauffeur.exe)" -gt "$(stat -c %s export/chauffeur.exe)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-signed-binaries
+          path: signed/*.exe
+          if-no-files-found: error
+
   package-windows:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: export
+    needs: [export, sign-binaries, version]
     runs-on: windows-2022
-    environment: production
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           name: export-windows
           path: export
-      - name: Inno Setup
-        shell: powershell
-        run: choco install innosetup -y --no-progress
       - name: Verify templates export
         shell: bash
         run: |
@@ -211,15 +324,54 @@ jobs:
             --editor blazium.windows.editor.x86_64.exe \
             --template blazium.windows.template_release.x86_64.exe \
             --template-alt blazium.windows.template_release.x86_64.blazium.exe
+      # The check above ran on the unsigned export. The installer carries the signed copies.
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-signed-binaries
+          path: signed
+      - name: Use the signed programs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp signed/BlaziumLauncher.exe export/BlaziumLauncher.exe
+          cp signed/chauffeur.exe export/chauffeur.exe
+      - name: Inno Setup
+        shell: powershell
+        run: choco install innosetup -y --no-progress
       - name: Compile installer
         shell: powershell
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          & $iscc "/DMyAppVersion=0.1.0" "packaging\windows\blazium-games.iss"
-          if (-not (Test-Path "packaging\windows\Output\BlaziumLauncher-Setup-0.1.0.exe")) { exit 1 }
-      - name: Sign Windows installer
+          & $iscc "/DMyAppVersion=$env:VERSION" "packaging\windows\blazium-games.iss"
+          if (-not (Test-Path "packaging\windows\Output\BlaziumLauncher-Setup-$env:VERSION.exe")) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-unsigned
+          path: packaging/windows/Output/*.exe
+          if-no-files-found: error
+
+  # The signing action is a container action, and a container action runs only on Linux. This
+  # job signs the installer the Windows job built, records the provenance of the signed file,
+  # and uploads the artifact the release job reads. It is the job that waits for approval.
+  sign-windows:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [package-windows, version]
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: export-windows
+          path: export
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer-unsigned
+          path: unsigned
+      - name: Check signing secrets
         id: sign
-        shell: bash
         env:
           ES_USERNAME: ${{ secrets.ES_USERNAME }}
           ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
@@ -239,42 +391,40 @@ jobs:
           echo "sign=true" >> "$GITHUB_OUTPUT"
       # v6. Pinned so a retagged release cannot receive the signing secrets.
       - uses: bioblaze/sslcom-code-signer@57740ed8de661c667ea10e29fca4b1dab12ad560
-        if: github.event_name != 'pull_request' && steps.sign.outputs.sign == 'true'
+        if: steps.sign.outputs.sign == 'true'
         with:
           command: sign
           username: ${{ secrets.ES_USERNAME }}
           password: ${{ secrets.ES_PASSWORD }}
           credential_id: ${{ secrets.CREDENTIAL_ID }}
           totp_secret: ${{ secrets.ES_TOTP_SECRET }}
-          file_path: packaging/windows/Output/BlaziumLauncher-Setup-0.1.0.exe
-          output_path: packaging/windows/Output
+          file_path: unsigned/BlaziumLauncher-Setup-${{ needs.version.outputs.version }}.exe
+          output_path: signed
           environment_name: PROD
       - name: Record templates provenance
-        shell: bash
         run: |
           set -euo pipefail
-          if command -v python3 >/dev/null 2>&1; then
-            PY=python3
-          else
-            PY=python
-          fi
-          "$PY" ci/templates_pin.py record --file export/BlaziumLauncher.exe \
+          test -s "signed/BlaziumLauncher-Setup-${VERSION}.exe"
+          mkdir -p out
+          cp "signed/BlaziumLauncher-Setup-${VERSION}.exe" out/
+          python3 ci/templates_pin.py record --file export/BlaziumLauncher.exe \
             --editor blazium.windows.editor.x86_64.exe \
             --template blazium.windows.template_release.x86_64.exe \
             --template-alt blazium.windows.template_release.x86_64.blazium.exe \
-            --out packaging/windows/Output/engine-provenance-windows.json \
-            packaging/windows/Output/BlaziumLauncher-Setup-0.1.0.exe
+            --out out/engine-provenance-windows.json \
+            "out/BlaziumLauncher-Setup-${VERSION}.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer
           path: |
-            packaging/windows/Output/*.exe
-            packaging/windows/Output/engine-provenance-windows.json
-
+            out/*.exe
+            out/engine-provenance-windows.json
   package-linux:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: export
+    needs: [export, version]
     runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -289,7 +439,7 @@ jobs:
       - name: Build deb
         if: steps.linux-export.outcome == 'success'
         env:
-          VERSION: "0.1.0"
+          VERSION: ${{ needs.version.outputs.version }}
           SOURCE_DIR: ${{ github.workspace }}/export
           NFPM_ARCH: amd64
         run: |
@@ -328,14 +478,14 @@ jobs:
           fi
           umask 077
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
-          gpg --detach-sign --armor "dist/blazium-games_0.1.0_amd64.deb"
+          gpg --detach-sign --armor "dist/blazium-games_${VERSION}_amd64.deb"
       - name: Record templates provenance
         if: steps.linux-export.outcome == 'success'
         run: |
           set -euo pipefail
-          installers=(dist/blazium-games_0.1.0_amd64.deb)
-          if [ -f dist/blazium-games_0.1.0_amd64.deb.asc ]; then
-            installers+=(dist/blazium-games_0.1.0_amd64.deb.asc)
+          installers=(dist/blazium-games_${VERSION}_amd64.deb)
+          if [ -f dist/blazium-games_${VERSION}_amd64.deb.asc ]; then
+            installers+=(dist/blazium-games_${VERSION}_amd64.deb.asc)
           fi
           python3 ci/templates_pin.py record --file export/BlaziumLauncher \
             --editor blazium.linuxbsd.editor.x86_64 \
@@ -350,8 +500,13 @@ jobs:
 
   release:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [package-windows, package-linux]
+    needs: [sign-windows, package-linux, version]
+    # The Spaces keys live in production, so this job waits for the same approval as signing.
+    environment: production
     runs-on: ubuntu-latest
+    concurrency:
+      group: launcher-release
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -364,6 +519,7 @@ jobs:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           python3 ci/templates_pin.py check-release --dist dist
@@ -372,19 +528,19 @@ jobs:
             echo "No installers were produced."
             exit 1
           fi
-          tag="launcher-${GITHUB_SHA::12}"
+          tag="launcher-v${VERSION}"
           export TAG="$tag"
           python3 - << 'PY'
           import datetime, hashlib, json, os
           from pathlib import Path
           dist = Path("dist")
-          version = "0.1.0"
+          version = os.environ["VERSION"]
           tag = os.environ["TAG"]
           repo = os.environ["GITHUB_REPOSITORY"]
           base = f"https://github.com/{repo}/releases/download/{tag}"
           mapping = [
-              ("BlaziumLauncher-Setup-0.1.0.exe", "windows", "x86_64"),
-              ("blazium-games_0.1.0_amd64.deb", "linux", "x86_64"),
+              (f"BlaziumLauncher-Setup-{version}.exe", "windows", "x86_64"),
+              (f"blazium-games_{version}_amd64.deb", "linux", "x86_64"),
           ]
           downloads = []
           for name, platform, arch in mapping:
@@ -421,5 +577,57 @@ jobs:
           else
             gh release create "$tag" "${files[@]}" --repo "${GITHUB_REPOSITORY}" --title "Blazium Games launcher" --notes "Installer artifacts for ${GITHUB_SHA}."
           fi
+      - name: Publish to the games CDN
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SECRET_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
+          AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
+          DO_SPACE_NAME: ${{ secrets.DO_SPACE_NAME }}
+          DO_SPACE_REGION: ${{ secrets.DO_SPACE_REGION }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -n "$AWS_ACCESS_KEY_ID"
+          test -n "$AWS_SECRET_ACCESS_KEY"
+          test -n "$DO_SPACE_NAME"
+          test -n "$DO_SPACE_REGION"
+          endpoint="https://${DO_SPACE_REGION}.digitaloceanspaces.com"
+          # The GitHub release keeps dist/launcher.json, which points at GitHub. The CDN copy
+          # points each installer at cdn.blazium.online, so the GitHub fallback keeps working.
+          python3 - << 'PY'
+          import json, os
+          from pathlib import Path
+          version = os.environ["VERSION"]
+          base = f"https://cdn.blazium.online/launcher/{version}"
+          doc = json.loads(Path("dist/launcher.json").read_text(encoding="utf-8"))
+          for item in doc["versions"][version]["downloads"]:
+              item["download_url"] = f"{base}/{item['filename']}"
+          Path("dist/launcher-cdn.json").write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+          PY
+          mapfile -t names < <(python3 -c 'import json, os; v = os.environ["VERSION"]; d = json.load(open("dist/launcher.json")); [print(i["filename"]) for i in d["versions"][v]["downloads"]]')
+          if [ ${#names[@]} -eq 0 ]; then
+            echo "No installers are listed for the CDN."
+            exit 1
+          fi
+          # Installers first, catalog last: a client never reads a catalog whose files are missing.
+          for name in "${names[@]}"; do
+            test -f "dist/${name}"
+            aws s3 cp "dist/${name}" "s3://${DO_SPACE_NAME}/launcher/${VERSION}/${name}" \
+              --endpoint-url "$endpoint" --acl public-read \
+              --cache-control "public, max-age=31536000, immutable"
+          done
+          aws s3 cp dist/launcher-cdn.json "s3://${DO_SPACE_NAME}/launcher/launcher.json" \
+            --endpoint-url "$endpoint" --acl public-read \
+            --cache-control "no-cache" --content-type application/json
+          # Read back what a player will download and compare it with the local file.
+          for name in "${names[@]}"; do
+            expected="$(sha256sum "dist/${name}" | cut -d' ' -f1)"
+            got="$(curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors "https://cdn.blazium.online/launcher/${VERSION}/${name}" | sha256sum | cut -d' ' -f1)"
+            test "$expected" = "$got"
+          done
+          curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors "https://cdn.blazium.online/launcher/launcher.json" \
+            | python3 -c 'import json, os, sys; sys.exit(0 if json.load(sys.stdin)["latest"] == os.environ["VERSION"] else 1)'
       - name: Publish download files
         run: echo "Publish skipped. The release already has the files."

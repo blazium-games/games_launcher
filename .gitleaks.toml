@@ -1,0 +1,12 @@
+title = "games_launcher gitleaks"
+
+[extend]
+useDefault = true
+
+# ci/catalog_integrity.py pins the ASCII-armored OpenPGP PUBLIC key that signs the Linux
+# blazium-cli and crash_reporter builds. It is meant to be in the repo. It is not a secret.
+[[allowlists]]
+description = "Pinned OpenPGP public key block"
+paths = ['''ci/catalog_integrity\.py''']
+regexTarget = "match"
+regexes = ['''[A-Za-z0-9+/=]{40,}''']

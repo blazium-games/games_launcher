@@ -18,7 +18,12 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-ALLOWED_HOST = "cdn.blazium.app"
+# Games CDN: the launcher catalog, the BlaziumLauncher installer, and chauffeur.
+# Engine CDN: BlaziumHub, blazium-cli, and crash_reporter. Both are Blazium-owned.
+ALLOWED_HOSTS = frozenset({"cdn.blazium.online", "cdn.blazium.app"})
+# PowerShell -like (used below and in packaging/windows/select_hub.ps1) ignores case, so this
+# matches "Divine Games, Inc." as well. The SDK's blazium_signer_is_blazium() ignores ASCII
+# case too. Pin the exact spelling here once the code-signing certificate subject is confirmed.
 PUBLISHER_SUBJECT = 'CN="Divine Games, inc."'
 MAX_SIGNATURE_BYTES = 64 * 1024
 
@@ -115,7 +120,7 @@ def pinned_url(url: str) -> bool:
     if parsed.username or parsed.password:
         return False
     host = (parsed.hostname or "").rstrip(".").lower()
-    if host != ALLOWED_HOST:
+    if host not in ALLOWED_HOSTS:
         return False
     if parsed.port not in (None, 443):
         return False

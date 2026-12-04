@@ -36,6 +36,14 @@ contents:
     dst: /usr/bin/chauffeur
     file_info:
       mode: 0755
+  - src: ../../LICENSE
+    dst: /usr/share/doc/blazium-games/LAUNCHER_LICENSE.txt
+  - src: ../notices/NOTICE.txt
+    dst: /usr/share/doc/blazium-games/NOTICE.txt
+  - src: ../notices/ENGINE_LICENSE.txt
+    dst: /usr/share/doc/blazium-games/ENGINE_LICENSE.txt
+  - src: ../notices/ENGINE_COPYRIGHT.txt
+    dst: /usr/share/doc/blazium-games/ENGINE_COPYRIGHT.txt
   - src: blazium-games.desktop
     dst: /usr/share/applications/blazium-games.desktop
   - src: blazium-games-uri.desktop

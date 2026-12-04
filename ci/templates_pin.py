@@ -38,6 +38,16 @@ LOCK_PATH = ROOT / "ci" / "templates.lock.json"
 REFUSAL = "refusing unverified templates export"
 PROVENANCE_NAME = "engine-provenance.json"
 
+# Text the launcher cannot work without. An export template that lacks any of it was built before
+# the launcher sign-in existed (a dead sign-in screen, no kept session), so it is refused.
+REQUIRED_TEMPLATE_MARKERS = (
+    b"00000000-0000-4000-8000-000000626c7a",
+    b"/api/v1/private/logout",
+    b"Accept the updated terms in your browser",
+    b"login.blazium.online",
+    b"CrashReporter",
+)
+
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 _HEX = re.compile(r"^[0-9a-f]{64}$")
 _O_BINARY = getattr(os, "O_BINARY", 0)
@@ -116,6 +126,13 @@ def load_lock(path: Path = LOCK_PATH) -> dict[str, Any]:
     return {"tag": tag, "sha256": dict(hashes)}
 
 
+def check_template_markers(data: bytes, name: str) -> None:
+    missing = [marker.decode() for marker in REQUIRED_TEMPLATE_MARKERS if marker not in data]
+    if missing:
+        names = ", ".join(missing)
+        raise Refused(f"{name} lacks the launcher sign-in code (missing: {names}); pin a newer games_module release")
+
+
 def _template_names(lock: dict[str, Any], template: str, template_alt: str) -> list[str]:
     return [name for name in dict.fromkeys((template, template_alt)) if name and name in lock["sha256"]]
 
@@ -177,6 +194,7 @@ def cmd_export(args: argparse.Namespace) -> int:
         template = _read_once(host / name)
         if _sha(template) != lock["sha256"][name]:
             raise Refused(f"{name} from {lock['tag']} does not match the lock")
+        check_template_markers(template, name)
         break
     if template is None:
         raise Refused(f"{lock['tag']} has no pinned export template for {args.editor}")

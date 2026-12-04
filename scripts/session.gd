@@ -4,6 +4,7 @@ extends Node
 signal login_url_ready(url: String)
 signal login_state_changed(state: int, error: String)
 signal authenticated
+signal signed_out
 
 const LIBRARY_TTL_SEC := 30 * 24 * 60 * 60
 const TOP_UP_MIN_CENTS := 500
@@ -12,6 +13,15 @@ const CARD_FEE_BPS := 290
 const CARD_FEE_FIXED_CENTS := 30
 
 var login_url: String = ""
+var login_code: String = ""
+var login_verification_url: String = ""
+var login_expires_in: int = 0
+## A step the person must finish on the website (new terms, account setup) before the sign-in completes.
+var login_notice: String = ""
+var login_state: int = 0
+## True when the launcher handed the sign-in link to the system browser. False means the person
+## has to open the link themselves, so the page shows it in full.
+var browser_opened: bool = false
 var login_error: String = ""
 var profile: Dictionary = {}
 var pending_uri: String = ""
@@ -19,6 +29,7 @@ var _owners: Dictionary = {}
 var _titles: Dictionary = {}
 var _library: Dictionary = {}
 var _library_fresh: bool = false
+var _free_games: Dictionary = {}
 var _library_live: bool = false
 var _library_saved_at: int = 0
 var _host_log: Array = []
@@ -28,6 +39,7 @@ var _purchase_flight: Dictionary = {}
 var _friend_names: Dictionary = {}
 var _friends_loaded: bool = false
 var _relogin_noted: bool = false
+var _open_browser: bool = true
 var _top_up_min: int = TOP_UP_MIN_CENTS
 var _top_up_max: int = TOP_UP_CAP_CENTS
 var _fee_bps: int = CARD_FEE_BPS
@@ -42,6 +54,10 @@ func _ready() -> void:
 		host.login_url_ready.connect(_on_login_url)
 	if host.has_signal("login_state_changed"):
 		host.login_state_changed.connect(_on_login_state)
+	# A session kept by an earlier run signs the person straight back in.
+	if host.has_method("restore_session"):
+		if bool(host.restore_session()):
+			call_deferred("_validate_restored")
 
 
 func _host() -> Object:
@@ -76,22 +92,76 @@ func is_authenticated() -> bool:
 	return bool(host.is_authenticated())
 
 
-func start_login() -> void:
+## Starts a sign-in. The link arrives a moment later through login_url_ready. With open_browser
+## false the launcher does not open it (an agent that shows the link itself passes false).
+func start_login(open_browser: bool = true) -> void:
+	_open_browser = open_browser
+	login_error = ""
+	login_url = ""
+	login_code = ""
+	login_verification_url = ""
+	login_expires_in = 0
+	login_notice = ""
+	browser_opened = false
 	var host := _host()
-	if host != null and host.has_method("start_login"):
-		host.start_login()
+	if host == null or not host.has_method("start_login"):
+		login_error = "The Blazium host is not available. Reinstall the launcher."
+		login_state = 5
+		login_state_changed.emit(5, login_error)
+		return
+	host.start_login()
+
+
+## Stops a sign-in the person no longer wants and goes back to the idle sign-in page.
+func cancel_login() -> void:
+	var host := _host()
+	if host != null and host.has_method("cancel_login"):
+		host.cancel_login()
+	login_url = ""
+	login_code = ""
+	login_verification_url = ""
+	login_expires_in = 0
+	login_notice = ""
+	browser_opened = false
+	login_state = 0
+	login_state_changed.emit(0, "")
+
+
+func _read_login_info() -> Dictionary:
+	var host := _host()
+	if host == null or not host.has_method("get_login_info"):
+		return {}
+	var info = host.get_login_info()
+	if not (info is Dictionary):
+		return {}
+	login_code = str(info.get("code", ""))
+	login_verification_url = str(info.get("verification_url", ""))
+	login_expires_in = int(info.get("expires_in", 0))
+	login_notice = str(info.get("notice", ""))
+	return info
 
 
 func _on_login_url(url: String) -> void:
 	login_url = url
+	_read_login_info()
+	browser_opened = false
+	if not url.is_empty() and _open_browser:
+		browser_opened = External.open(url)
 	login_url_ready.emit(url)
-	if not url.is_empty():
-		External.open(url)
 
 
 func _on_login_state(state: int, error: String) -> void:
+	login_state = state
+	if state == 3:
+		_read_login_info()
 	if state == 4:
 		login_error = ""
+		login_url = ""
+		login_code = ""
+		login_verification_url = ""
+		login_expires_in = 0
+		login_notice = ""
+		browser_opened = false
 		_relogin_noted = false
 		_friends_loaded = false
 		login_state_changed.emit(state, error)
@@ -143,6 +213,40 @@ func library() -> Dictionary:
 
 func owns(game_uid: String) -> bool:
 	return _uid_in_library(library(), game_uid)
+
+
+## True only when the listing states a price of zero. A missing or failed lookup is never free, so a
+## paid game is not unlocked by an error. The service has the last word: it answers 402 for a paid file.
+func price_is_free(body: Dictionary) -> bool:
+	if not ok(body):
+		return false
+	var price: Variant = _find_price(body)
+	return price != null and int(price) == 0
+
+
+func _find_price(node: Variant) -> Variant:
+	if not (node is Dictionary):
+		return null
+	if node.has("price_cents") and node["price_cents"] != null:
+		return node["price_cents"]
+	for nest in ["asset", "game", "overview", "data"]:
+		var inner: Variant = _find_price(node.get(nest))
+		if inner != null:
+			return inner
+	return null
+
+
+## A free game needs no library entry to install or play; the service lets any signed-in player
+## download it. Owned games, and games that are free, may be played.
+func may_play(game_uid: String) -> bool:
+	if owns(game_uid):
+		return true
+	if _free_games.has(game_uid):
+		return true
+	if price_is_free(overview(game_uid)):
+		_free_games[game_uid] = true
+		return true
+	return false
 
 
 func invalidate_library() -> void:
@@ -271,6 +375,7 @@ func listing(game_uid: String) -> Dictionary:
 		"overview": overview_body,
 		"changelog": changelog(game_uid),
 		"owned": owned,
+		"free": price_is_free(overview_body),
 		"may_write": owned or seconds > 0,
 	}
 
@@ -455,19 +560,129 @@ func error_text(result: Dictionary) -> String:
 	return text
 
 
+## True while the host is still working on a sign-in: connecting (1), waiting for the id (2) or
+## waiting for the player in the browser (3).
+func login_in_progress(state: int) -> bool:
+	return state >= 1 and state <= 3
+
+
 func login_failure_text(state: int, error: String) -> String:
 	if state == 4:
 		return ""
 	var text := error.strip_edges()
+	if text == "" and (login_in_progress(state) or state == 0):
+		# Not a failure: still connecting or waiting for the browser, or idle after a cancel.
+		return ""
 	if text == "" or text == "Blazium host is not available":
 		return "Sign-in did not finish. Try again."
 	return text
+
+
+## Update-check chatter that says nothing the person must act on. It must not replace the sign-in heading.
+func is_routine_update_status(message: String) -> bool:
+	var text := message.strip_edges()
+	return text == "Checking for updates…" or text == "Checking for updates..." or text == "All products up to date"
 
 
 func login_heading() -> String:
 	if pending_uri.strip_edges() != "":
 		return "Sign in to continue to %s" % pending_uri.strip_edges()
 	return "Sign in with your Blazium account"
+
+
+## What the sign-in page says for one moment of a sign-in. The page draws this and nothing else, so
+## every state has words, and a link the person can use even when no browser opened.
+func login_view(state: int, url: String, code: String, verification_url: String, expires_in: int, opened: bool, error: String, notice: String = "") -> Dictionary:
+	var view := {"heading": login_heading(), "lines": [], "link": "", "code": "", "verification_url": "", "button": "Sign in", "cancel": false}
+	var text := error.strip_edges()
+	if text != "":
+		view["lines"].append(text)
+		view["button"] = "Try again"
+		return view
+	if url.is_empty():
+		if login_in_progress(state):
+			view["lines"].append("Contacting the sign-in service...")
+			view["button"] = ""
+			view["cancel"] = true
+		return view
+	view["link"] = url
+	if opened:
+		view["lines"].append("Finish signing in in your browser. If nothing opened, use this link:")
+	else:
+		view["lines"].append("The launcher could not open your browser. Open this link on any device to sign in:")
+	if code != "":
+		view["code"] = code
+		view["verification_url"] = verification_url
+		if verification_url != "":
+			view["lines"].append("Or go to %s and enter the code %s" % [verification_url, code])
+		else:
+			view["lines"].append("Or enter the code %s on the Blazium sign-in page" % code)
+	if notice.strip_edges() != "":
+		view["lines"].append(notice.strip_edges())
+	if expires_in > 0:
+		view["lines"].append("This link works for about %d minutes." % maxi(1, int(ceil(float(expires_in) / 60.0))))
+	view["button"] = "Get a new link"
+	view["cancel"] = true
+	return view
+
+
+func current_login_view() -> Dictionary:
+	return login_view(login_state, login_url, login_code, login_verification_url, login_expires_in, browser_opened, login_error, login_notice)
+
+
+## The kept session is only a promise until the service accepts it. One cheap call checks it; a
+## rejection shows the sign-in page with the reason instead of failing on the first real page.
+func _validate_restored() -> void:
+	call_host("get_user_settings")
+	profile = payload(call_host("get_profile"))
+	if is_authenticated():
+		return
+	if login_error == "":
+		login_error = "Your session expired; sign in again"
+	login_state_changed.emit(0, login_error)
+
+
+## Signs out here and ends the kept session. Nothing about the account stays on screen or in memory.
+func sign_out() -> void:
+	var host := _host()
+	if host != null and host.has_method("logout"):
+		host.logout()
+	profile = {}
+	login_error = ""
+	login_url = ""
+	login_code = ""
+	login_verification_url = ""
+	login_expires_in = 0
+	login_notice = ""
+	browser_opened = false
+	login_state = 0
+	_relogin_noted = false
+	_friends_loaded = false
+	_friend_names = {}
+	invalidate_library()
+	signed_out.emit()
+	login_state_changed.emit(0, "")
+
+
+## What the person or an agent may see about the session. The token never appears here.
+func status() -> Dictionary:
+	var signed_in := is_authenticated()
+	var info := {}
+	var host := _host()
+	if host != null and host.has_method("get_login_info"):
+		info = host.get_login_info()
+	var out := {
+		"signed_in": signed_in,
+		"state": login_state,
+		"username": str(profile.get("username", "")) if signed_in else "",
+		"display_name": str(profile.get("display_name", "")) if signed_in else "",
+		"uid": str(profile.get("uid", "")) if signed_in else "",
+		"error": login_error,
+		"stored_by_os": bool(info.get("stored_by_os", false)),
+	}
+	if not signed_in and login_url != "":
+		out["login"] = {"url": login_url, "code": login_code, "verification_url": login_verification_url, "expires_in": login_expires_in, "browser_opened": browser_opened, "notice": login_notice}
+	return out
 
 
 func session_expired(result: Dictionary) -> bool:

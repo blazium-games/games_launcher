@@ -28,6 +28,7 @@ func _ready() -> void:
 	Session.authenticated.connect(func () -> void:
 		login_refused = false
 	)
+	Session.signed_out.connect(sign_out)
 
 
 func connect_session() -> void:
@@ -149,6 +150,16 @@ func _finish_login() -> void:
 		if not _active_joins.has(uid):
 			_active_joins.append(uid)
 	_pending_joins.clear()
+
+
+## Signing out ends chat too: close the connection and stop the retries until someone signs in.
+func sign_out() -> void:
+	login_refused = true
+	if _tls != null:
+		_tls.disconnect_from_stream()
+	_active_joins.clear()
+	_pending_joins.clear()
+	note_disconnect()
 
 
 func note_disconnect() -> void:

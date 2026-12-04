@@ -12,7 +12,7 @@ SKIP_KEYS = {
     "TEMP", "TMP", "TMPDIR", "TERM", "CI", "GODEBUG", "GOOS", "GOARCH", "GO_VERSION",
     "PATHEXT", "SystemRoot", "COMSPEC", "WINDIR", "PWD", "OLDPWD", "SHELL", "LANG",
     "LC_ALL", "NODE_OPTIONS", "DEV", "MODE", "PROD", "SSR", "ENTRY",
-    "GITHUB_TOKEN", "GH_TOKEN",
+    "GITHUB_TOKEN", "GH_TOKEN", "GITHUB_OUTPUT",
 }
 EXTS = {".go", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".cpp", ".h", ".hpp", ".py", ".sh", ".yml", ".yaml"}
 FIRST_PARTY_VENDOR = (

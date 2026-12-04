@@ -62,7 +62,7 @@ func _ready() -> void:
 	_pad.add_child(stack)
 	_sample = Label.new()
 	_sample.name = "PreviewBanner"
-	_sample.text = "Sample data for layout preview. Not a signed-in account."
+	_sample.text = ""
 	_sample.theme_type_variation = "Muted"
 	_sample.add_theme_font_size_override("font_size", 12)
 	_sample.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
@@ -228,7 +228,9 @@ func _sync_frame(page: String) -> void:
 	if _chrome_box != null:
 		_chrome_box.visible = not signed_out
 	if _sample != null:
-		_sample.visible = Session.ui_preview_active() and not signed_out
+		var show_banner := Session.ui_preview_active() and not signed_out
+		_sample.visible = show_banner
+		_sample.text = Session.preview_banner() if show_banner else ""
 	if _title != null and signed_out:
 		_title.visible = false
 

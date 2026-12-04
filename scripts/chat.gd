@@ -138,7 +138,9 @@ func _ensure(key: String, title: String, game: bool) -> void:
 	_pages[key] = {"index": index, "log": log, "title": title, "game": game}
 	_tabs.current_tab = index
 	if Session.ui_preview_active():
-		log.append_text("sample_friend: Sample message for layout preview.\n")
+		var line := Session.preview_chat_line()
+		if line != "":
+			log.append_text(line)
 
 
 func _on_line(channel: String, nick: String, text: String, at: int) -> void:

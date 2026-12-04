@@ -21,6 +21,9 @@ func _run() -> void:
 	var shell: Node = root.get_node("Shell")
 	var confirm: Node = root.get_node("Confirm")
 	var installs: Node = root.get_node("Installs")
+	if not OS.get_cmdline_user_args().has("--ui-preview"):
+		await _run_plain(shell)
+		return
 	session.enable_ui_preview()
 	session.preview_signed_in = false
 	session.login_error = ""
@@ -39,7 +42,7 @@ func _run() -> void:
 	await _settle()
 	_save("login-link")
 	session.preview_signed_in = true
-	session.profile = {"username": "sample_player", "display_name": "Sample Player"}
+	session.use_preview_profile()
 	session.preview_library_mode = "empty"
 	session.invalidate_library()
 	shell.show_page("library")
@@ -73,22 +76,22 @@ func _run() -> void:
 	shell.show_search("zzzz-no-match")
 	await _settle()
 	_save("search-empty")
-	shell.show_listing("sample-harbor", false)
+	shell.show_listing(session.preview_id("harbor"), false)
 	await _settle()
 	_save("game")
-	shell.show_listing("sample-kit", false)
+	shell.show_listing(session.preview_id("kit"), false)
 	await _settle()
 	_save("game-buy")
-	shell.show_play_card("sample-harbor")
+	shell.show_play_card(session.preview_id("harbor"))
 	await _settle()
 	_save("play")
-	shell.show_checkout("sample-kit")
+	shell.show_checkout(session.preview_id("kit"))
 	await _settle()
 	_save("checkout")
-	shell.show_checkout("sample-lane")
+	shell.show_checkout(session.preview_id("lane"))
 	await _settle()
 	_save("checkout-free")
-	shell.show_checkout("missing-sample")
+	shell.show_checkout(session.preview_id("missing"))
 	await _settle()
 	_save("checkout-error")
 	shell.show_page("wallet")
@@ -97,33 +100,33 @@ func _run() -> void:
 	shell.show_page("profile")
 	await _settle()
 	_save("profile")
-	shell.install_game("sample-harbor", "stable")
+	shell.install_game(session.preview_id("harbor"), "stable")
 	await _settle()
 	_save("install")
-	shell.confirm_install("sample-harbor", "stable")
+	shell.confirm_install(session.preview_id("harbor"), "stable")
 	await _settle()
 	_save("install-prompt")
-	shell.confirm_install("sample-mod", "stable")
+	shell.confirm_install(session.preview_id("mod"), "stable")
 	await _settle()
 	_save("install-mod")
-	shell.show_review("sample-harbor")
+	shell.show_review(session.preview_id("harbor"))
 	await _settle()
 	_save("review")
-	shell.show_bug("sample-harbor")
+	shell.show_bug(session.preview_id("harbor"))
 	await _settle()
 	_save("bug")
-	shell.show_redeem("SAMPLE-KEY")
+	shell.show_redeem(session.preview_id("redeem"))
 	await _settle()
 	_save("redeem")
-	shell.show_user("sample_studio")
+	shell.show_user(session.preview_id("studio"))
 	await _settle()
 	_save("user")
-	shell.poll_top_up("sample-payment")
+	shell.poll_top_up(session.preview_id("payment"))
 	await _settle()
 	_save("topup")
 	shell.show_page("library")
 	await _settle()
-	confirm.ask("uninstall", "Uninstall?", "Harbor (sample) will be removed from this computer.", func () -> void:
+	confirm.ask("uninstall", "Uninstall?", session.preview_uninstall_detail(), func () -> void:
 		pass)
 	await _settle()
 	_save("confirm")
@@ -135,7 +138,7 @@ func _run() -> void:
 	await _settle()
 	_save_window(shell._friends, "friends")
 	shell._friends.hide()
-	shell.open_chat_friend("sample_friend")
+	shell.open_chat_friend(session.preview_id("friend"))
 	_place(shell._chats)
 	await _settle()
 	_save_window(shell._chats, "chat")
@@ -180,12 +183,36 @@ func _place(win: Window) -> void:
 	win.position = Vector2i(48, 48)
 
 
+func _run_plain(shell: Node) -> void:
+	change_scene_to_file("res://scenes/boot.tscn")
+	await _settle()
+	_save("boot")
+	change_scene_to_file("res://scenes/main.tscn")
+	await _settle()
+	_save("login")
+	shell.show_page("home")
+	await _settle()
+	_save("home")
+	shell.show_page("library")
+	await _settle()
+	_save("library-empty")
+	shell.show_search("zzzz-no-match")
+	await _settle()
+	_save("search-empty")
+	shell.show_checkout("unknown")
+	await _settle()
+	_save("checkout-error")
+	print("shots written to %s" % _dir)
+	quit(0)
+
+
 func _seed_installs(installs: Node) -> void:
-	_write_install(installs, "sample-harbor", "Harbor (sample)")
-	_write_install(installs, "sample-revoked", "Revoked (sample)")
+	var session: Node = root.get_node("Session")
+	_write_install(installs, session.preview_id("harbor"), session.preview_title("harbor"), session.preview_installed_build())
+	_write_install(installs, session.preview_id("revoked"), session.preview_title("revoked"), session.preview_installed_build())
 
 
-func _write_install(installs: Node, uid: String, title: String) -> void:
+func _write_install(installs: Node, uid: String, title: String, build_id: String) -> void:
 	var dir: String = installs.game_dir(uid)
 	DirAccess.make_dir_recursive_absolute(dir)
 	var launch := dir.path_join("game.x86_64")
@@ -194,7 +221,7 @@ func _write_install(installs: Node, uid: String, title: String) -> void:
 	marker.close()
 	var record := {
 		"file_uid": "file-old",
-		"build_id": "sample-1",
+		"build_id": build_id,
 		"channel": "stable",
 		"path": launch,
 		"title": title,

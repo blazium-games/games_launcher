@@ -22,6 +22,9 @@ const MOD_TITLE := "Community Mod"
 var _failed := false
 var _host: Object
 var _sentinel := ""
+var _cache_path := ""
+var _cache_existed := false
+var _cache_text := ""
 
 
 class CatalogHost:
@@ -44,6 +47,10 @@ func _run() -> void:
 		return
 	_sentinel = OS.get_user_data_dir().path_join("mod-launch-sentinel.txt")
 	DirAccess.remove_absolute(_sentinel)
+	_cache_path = session.library_cache_path()
+	if FileAccess.file_exists(_cache_path):
+		_cache_existed = true
+		_cache_text = FileAccess.get_file_as_string(_cache_path)
 	if not _arm_host(session):
 		quit(1)
 		return
@@ -263,6 +270,15 @@ func _cleanup(installs: Node) -> void:
 	installs.uninstall(MOD_UID)
 	installs.uninstall(PARENT_UID)
 	DirAccess.remove_absolute(_sentinel)
+	if _cache_path == "":
+		return
+	if _cache_existed:
+		var restored := FileAccess.open(_cache_path, FileAccess.WRITE)
+		if restored != null:
+			restored.store_string(_cache_text)
+			restored.close()
+	else:
+		DirAccess.remove_absolute(_cache_path)
 
 
 func check(cond: bool, message: String) -> void:

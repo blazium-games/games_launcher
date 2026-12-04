@@ -45,6 +45,7 @@ REQUIRED_TEMPLATE_MARKERS = (
     b"/api/v1/private/logout",
     b"Accept the updated terms in your browser",
     b"login.blazium.online",
+    b"CrashReporter",
 )
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")

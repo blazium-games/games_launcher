@@ -18,7 +18,8 @@ func allowed(url: String) -> bool:
 	var host := _host(text)
 	if host.is_empty() or host.contains("@") or host.begins_with("["):
 		return false
-	return host == "blazium.games" or host.ends_with(".blazium.games") or host == "blazium.app" or host.ends_with(".blazium.app") or host == "checkout.stripe.com"
+	# login.blazium.online is the sign-in service's own page, used when the site address is not set.
+	return host == "blazium.games" or host.ends_with(".blazium.games") or host == "blazium.app" or host.ends_with(".blazium.app") or host == "checkout.stripe.com" or host == "login.blazium.online"
 
 
 func _host(url: String) -> String:

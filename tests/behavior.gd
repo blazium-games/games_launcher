@@ -182,6 +182,50 @@ func _commands(single: Node, external: Node) -> void:
 	check(external.allowed("blazium://library"), "blazium scheme opens")
 	check(not external.allowed("https://evil.example/login"), "other hosts stay closed")
 	check(not external.allowed("http://blazium.games/login"), "plain http stays closed")
+	check(external.allowed("https://blazium.games/connect/0b3a2c5e-1111-4222-8333-444455556666"), "the sign-in page opens")
+	check(external.allowed("https://login.blazium.online/platforms/0b3a2c5e-1111-4222-8333-444455556666"), "the sign-in service's own page opens")
+	check(not external.allowed("https://login.blazium.online.evil.example/x"), "a look-alike of the sign-in service stays closed")
+	check(not external.allowed("https://cdn.blazium.online/x"), "the rest of blazium.online stays closed")
+
+
+const SIGN_IN_LINK := "https://blazium.games/connect/0b3a2c5e-1111-4222-8333-444455556666"
+
+
+## Every moment of a sign-in has words, and a link the person can use when no browser opened.
+func _login_views(session: Node) -> void:
+	var idle: Dictionary = session.login_view(0, "", "", "", 0, false, "")
+	check(str(idle["button"]) == "Sign in" and idle["link"] == "" and idle["lines"].is_empty() and not bool(idle["cancel"]), "idle shows the Sign in button only")
+	var connecting: Dictionary = session.login_view(1, "", "", "", 0, false, "")
+	check(str(connecting["lines"][0]).find("Contacting") == 0 and bool(connecting["cancel"]) and str(connecting["button"]) == "", "connecting says so and can be cancelled")
+	check(str(session.login_view(2, "", "", "", 0, false, "")["lines"][0]).find("Contacting") == 0, "waiting for the id reads as connecting")
+	var opened: Dictionary = session.login_view(3, SIGN_IN_LINK, "ABCD-EFGH", "https://blazium.games/connect", 600, true, "")
+	check(opened["link"] == SIGN_IN_LINK, "the link is always on the page")
+	check(str(opened["lines"][0]).find("Finish signing in in your browser") == 0, "an opened browser says to finish there")
+	check(opened["code"] == "ABCD-EFGH" and str(opened["lines"][1]).find("https://blazium.games/connect") >= 0 and str(opened["lines"][1]).find("ABCD-EFGH") >= 0, "the short code and where to type it are shown")
+	check(str(opened["lines"][2]).find("10 minutes") >= 0, "the lifetime is shown in minutes")
+	check(str(opened["button"]) == "Get a new link" and bool(opened["cancel"]), "a waiting sign-in can get a new link or be cancelled")
+	var blocked: Dictionary = session.login_view(3, SIGN_IN_LINK, "", "", 0, false, "")
+	check(blocked["link"] == SIGN_IN_LINK and str(blocked["lines"][0]).find("could not open your browser") >= 0, "when no browser opened the page says so and still shows the link")
+	check(blocked["code"] == "" and blocked["lines"].size() == 1, "no code and no lifetime means no extra lines")
+	var minute: Dictionary = session.login_view(3, SIGN_IN_LINK, "", "", 30, true, "")
+	check(str(minute["lines"][1]).find("1 minutes") >= 0, "a short lifetime rounds up to a minute")
+	var no_where: Dictionary = session.login_view(3, SIGN_IN_LINK, "ABCD", "", 0, false, "")
+	check(str(no_where["lines"][1]).find("ABCD") >= 0, "a code without an address still names the code")
+	var failed: Dictionary = session.login_view(5, SIGN_IN_LINK, "ABCD", "", 600, true, "The sign-in link expired. Try again.")
+	check(failed["lines"] == ["The sign-in link expired. Try again."] and str(failed["button"]) == "Try again" and failed["link"] == "", "a failure shows only the reason and Try again")
+	check(session.login_view(5, "", "", "", 0, false, "  ")["button"] == "Sign in", "blank error text is not an error")
+	# Without the host a sign-in says so at once instead of waiting for a timeout.
+	session.start_login()
+	check(str(session.login_error).find("not available") >= 0 and session.login_state == 5, "no host means an immediate, readable failure")
+	check(str(session.current_login_view()["button"]) == "Try again", "the page offers Try again after that failure")
+	# Signed-out status shows no account and no token, whatever was left in memory.
+	session.profile = {"username": "someone", "uid": "u1", "display_name": "Someone", "jwt": "must-not-show"}
+	var status: Dictionary = session.status()
+	check(not bool(status["signed_in"]) and str(status["username"]) == "" and str(status["uid"]) == "", "signed-out status hides the account")
+	check(not str(status).contains("must-not-show"), "status never carries a token")
+	session.sign_out()
+	check(session.profile.is_empty() and session.login_error == "" and session.login_state == 0, "signing out clears the account and the error")
+	check(session.login_url == "" and session.login_code == "" and not session.browser_opened, "signing out clears any sign-in link")
 
 
 func _session(session: Node) -> void:
@@ -409,6 +453,7 @@ func _sweep(installs: Node, session: Node, updates: Node, router: Node) -> void:
 	check(session.login_failure_text(5, "Connection timeout") == "Connection timeout", "a timeout keeps its text")
 	check(session.login_failure_text(4, "") == "", "a signed-in state has no failure text")
 	check(session.login_heading().find("Sign in") >= 0, "sign-in has a heading")
+	_login_views(session)
 	check(not session.session_expired({"error": {"message": "disk full"}}), "other errors are not an expired login")
 	var notes: PackedStringArray = updates.product_check_notes([
 		{"product": "launcher", "update_available": true, "error": "catalog unreachable"},

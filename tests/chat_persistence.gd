@@ -68,7 +68,10 @@ func _store(store: Node) -> void:
 	store.flush()
 	store.set_account("other_test")
 	check(store.order.is_empty() and store.wanted_games().is_empty(), "another account starts empty")
+	var announced: Array = []
+	store.opened.connect(func (key: String) -> void: announced.append(key))
 	store.set_account("persist_test")
+	check(announced == ["game:d5cb8ee0-9598-49d1-9ce9-2ed98acd1610"], "a restored chat tells a window that is already built")
 	check(store.has("game:d5cb8ee0-9598-49d1-9ce9-2ed98acd1610"), "the same account gets its chats back")
 	check(store.wanted_games().size() == 1, "the joined set comes back")
 	check(store.get_conv("game:d5cb8ee0-9598-49d1-9ce9-2ed98acd1610")["lines"][0]["text"] == "gg", "history comes back")

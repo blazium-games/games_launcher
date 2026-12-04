@@ -328,6 +328,8 @@ func _load() -> void:
 					})
 					_next_id += 1
 		convs[name]["lines"] = trim_lines(lines, MAX_LINES)
+		# The chat window is built before the account is known, so it learns of restored tabs here.
+		opened.emit(name)
 	_dirty = false
 
 

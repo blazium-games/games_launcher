@@ -29,6 +29,7 @@ var _owners: Dictionary = {}
 var _titles: Dictionary = {}
 var _library: Dictionary = {}
 var _library_fresh: bool = false
+var _free_games: Dictionary = {}
 var _library_live: bool = false
 var _library_saved_at: int = 0
 var _host_log: Array = []
@@ -214,6 +215,40 @@ func owns(game_uid: String) -> bool:
 	return _uid_in_library(library(), game_uid)
 
 
+## True only when the listing states a price of zero. A missing or failed lookup is never free, so a
+## paid game is not unlocked by an error. The service has the last word: it answers 402 for a paid file.
+func price_is_free(body: Dictionary) -> bool:
+	if not ok(body):
+		return false
+	var price: Variant = _find_price(body)
+	return price != null and int(price) == 0
+
+
+func _find_price(node: Variant) -> Variant:
+	if not (node is Dictionary):
+		return null
+	if node.has("price_cents") and node["price_cents"] != null:
+		return node["price_cents"]
+	for nest in ["asset", "game", "overview", "data"]:
+		var inner: Variant = _find_price(node.get(nest))
+		if inner != null:
+			return inner
+	return null
+
+
+## A free game needs no library entry to install or play; the service lets any signed-in player
+## download it. Owned games, and games that are free, may be played.
+func may_play(game_uid: String) -> bool:
+	if owns(game_uid):
+		return true
+	if _free_games.has(game_uid):
+		return true
+	if price_is_free(overview(game_uid)):
+		_free_games[game_uid] = true
+		return true
+	return false
+
+
 func invalidate_library() -> void:
 	_library_fresh = false
 
@@ -340,6 +375,7 @@ func listing(game_uid: String) -> Dictionary:
 		"overview": overview_body,
 		"changelog": changelog(game_uid),
 		"owned": owned,
+		"free": price_is_free(overview_body),
 		"may_write": owned or seconds > 0,
 	}
 
@@ -540,6 +576,12 @@ func login_failure_text(state: int, error: String) -> String:
 	if text == "" or text == "Blazium host is not available":
 		return "Sign-in did not finish. Try again."
 	return text
+
+
+## Update-check chatter that says nothing the person must act on. It must not replace the sign-in heading.
+func is_routine_update_status(message: String) -> bool:
+	var text := message.strip_edges()
+	return text == "Checking for updates…" or text == "Checking for updates..." or text == "All products up to date"
 
 
 func login_heading() -> String:

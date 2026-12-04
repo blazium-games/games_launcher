@@ -62,6 +62,9 @@ func _ready() -> void:
 		_show("login", {})
 	if LauncherUpdates:
 		LauncherUpdates.status_changed.connect(func (message: String) -> void:
+			# The sign-in page keeps its own heading; only a routine update-check message is held back.
+			if _page == "login" and Session.is_routine_update_status(message):
+				return
 			_status.text = message
 		)
 		LauncherUpdates.check_and_prompt(false)
@@ -367,8 +370,8 @@ func _listing(uid: String, launch_if_owned: bool) -> void:
 	_body.add_child(_line("Price %s" % _money(_int_field(body, ["price_cents"]))))
 	_editions(body)
 	_changelog(uid, body, snap.get("changelog", {}))
-	if bool(snap.get("owned", false)):
-		_status.text = "%s — in your library" % name
+	if bool(snap.get("owned", false)) or bool(snap.get("free", false)):
+		_status.text = "%s — in your library" % name if bool(snap.get("owned", false)) else "%s — free to play" % name
 		if launch_if_owned and Installs.is_installed(uid):
 			Installs.launch(uid)
 		_action("Play", func () -> void:
@@ -401,7 +404,7 @@ func _user(username: String) -> void:
 func _install(uid: String, channel: String) -> void:
 	_status.text = "Installing"
 	_install_uid = uid
-	if not Session.owns(uid):
+	if not Session.may_play(uid):
 		_status.text = "Buy this game before installing"
 		_action("Buy", func () -> void:
 			Shell.show_checkout(uid)
@@ -456,7 +459,7 @@ func _checkout(uid: String) -> void:
 
 func _play(uid: String) -> void:
 	_status.text = "Play"
-	if Session.owns(uid):
+	if Session.may_play(uid):
 		_body.add_child(_line("Status: %s" % Installs.status(uid)))
 		var offer := Installs.offer_for(uid)
 		if not offer.is_empty():

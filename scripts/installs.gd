@@ -151,7 +151,7 @@ func uninstall(game_uid: String, close_running: bool = false) -> Dictionary:
 
 
 func launch(game_uid: String) -> Dictionary:
-	if not Session.owns(game_uid):
+	if not Session.may_play(game_uid):
 		return {"ok": false, "error": "You do not own this game"}
 	if not is_installed(game_uid):
 		return {"ok": false, "error": "Not installed"}
@@ -212,7 +212,7 @@ func _install_painted(game_uid: String, file_uid: String) -> Dictionary:
 func _prepare(game_uid: String, file_uid: String) -> Dictionary:
 	if not Session.is_authenticated():
 		return {"ok": false, "error": "Sign in first"}
-	if not Session.owns(game_uid):
+	if not Session.may_play(game_uid):
 		return {"ok": false, "error": "You do not own this game"}
 	var listing := Session.files(game_uid)
 	if not file_in_listing(listing, file_uid):
@@ -462,7 +462,7 @@ func revoked_game_uids() -> PackedStringArray:
 	if not Session.library_is_live():
 		return ids
 	for game_uid in installed_game_uids():
-		if not Session.owns(game_uid):
+		if not Session.may_play(game_uid):
 			ids.append(game_uid)
 	return ids
 

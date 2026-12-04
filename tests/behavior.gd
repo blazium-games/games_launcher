@@ -192,6 +192,23 @@ const SIGN_IN_LINK := "https://blazium.games/connect/0b3a2c5e-1111-4222-8333-444
 
 
 ## Every moment of a sign-in has words, and a link the person can use when no browser opened.
+func _routine_status(session: Node) -> void:
+	check(session.is_routine_update_status("All products up to date"), "up to date is routine")
+	check(session.is_routine_update_status("Checking for updates…"), "checking is routine")
+	check(not session.is_routine_update_status("2 update(s) available"), "an available update is not routine")
+	check(not session.is_routine_update_status("The update tool is not installed. Reinstall the launcher to check for updates."), "an update problem is not routine")
+
+
+func _free_games(session: Node) -> void:
+	check(session.price_is_free({"price_cents": 0}), "a zero price is free")
+	check(session.price_is_free({"data": {"game": {"price_cents": 0, "name": "Retro Snake"}}}), "a zero price inside the listing is free")
+	check(not session.price_is_free({"price_cents": 500}), "a price is not free")
+	check(not session.price_is_free({}), "an empty answer is never free")
+	check(not session.price_is_free({"success": false, "error": "Game not found"}), "a failed lookup is never free")
+	check(not session.price_is_free({"name": "No price field"}), "a listing without a price is never free")
+	check(not session.price_is_free({"price_cents": null}), "a null price is never free")
+
+
 func _login_views(session: Node) -> void:
 	var idle: Dictionary = session.login_view(0, "", "", "", 0, false, "")
 	check(str(idle["button"]) == "Sign in" and idle["link"] == "" and idle["lines"].is_empty() and not bool(idle["cancel"]), "idle shows the Sign in button only")
@@ -457,6 +474,8 @@ func _sweep(installs: Node, session: Node, updates: Node, router: Node) -> void:
 	check(session.login_failure_text(4, "") == "", "a signed-in state has no failure text")
 	check(session.login_heading().find("Sign in") >= 0, "sign-in has a heading")
 	_login_views(session)
+	_free_games(session)
+	_routine_status(session)
 	check(not session.session_expired({"error": {"message": "disk full"}}), "other errors are not an expired login")
 	var notes: PackedStringArray = updates.product_check_notes([
 		{"product": "launcher", "update_available": true, "error": "catalog unreachable"},

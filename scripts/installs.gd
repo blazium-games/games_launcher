@@ -795,7 +795,7 @@ func launch_failure_text(exe: String) -> String:
 
 
 func uninstall_prompt(name: String, running: bool) -> String:
-	var text := "Uninstall %s?" % name
+	var text := "This removes %s from this computer." % name
 	if running:
 		text += " The game is running and will be closed."
 	return text

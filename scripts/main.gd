@@ -1079,7 +1079,12 @@ func _review(uid: String) -> void:
 	_body.add_child(text)
 	_action("Publish review", func () -> void:
 		var result := Session.write_review(uid, enjoyed.button_pressed, int(quality.value), friends.button_pressed, text.text)
-		_note("Thanks. Your review is published." if Session.ok(result) else _err(result))
+		if not Session.ok(result):
+			_note(_err(result))
+			return
+		# Done: go back to the game so the form is not sent twice, and say so.
+		Shell.show_play_card(uid)
+		Shell.show_flash("Thanks. Your review is published.")
 	)
 
 
@@ -1095,8 +1100,13 @@ func _bug(uid: String) -> void:
 			_note("Describe what happened first.")
 			return
 		var result := Session.report_bug(uid, text.text)
-		_note("Thanks. Your report was sent to the developer." if Session.ok(result) else _err(result))
+		if not Session.ok(result):
+			_note(_err(result))
+			return
+		Shell.show_play_card(uid)
+		Shell.show_flash("Thanks. Your report was sent to the developer.")
 	)
+
 
 func _redeem(code: String) -> void:
 	_set_title("Redeem a key")
@@ -1629,7 +1639,7 @@ func _confirm_uninstall(uid: String, name: String) -> void:
 		_note("Wait for the install to finish")
 		return
 	var running := Installs.is_running(uid)
-	Confirm.ask("uninstall", "Uninstall?", Installs.uninstall_prompt(name, running), func () -> void:
+	Confirm.ask("uninstall", "Uninstall %s?" % name, Installs.uninstall_prompt(name, running), func () -> void:
 		var result := Installs.uninstall(uid, true)
 		if not bool(result.get("ok", false)):
 			_note(_err(result))

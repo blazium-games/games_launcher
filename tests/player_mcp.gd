@@ -55,12 +55,15 @@ func _run() -> void:
 
 	# The Profile page shows people-readable rows, and a null from the service never reads as "<null>".
 	check(session.text_of(null) == "", "null is empty text")
+	check(session.text_of("<null>") == "", "the host's word for null is empty text")
 	session.profile = {"logged_on": true, "user_id": 0, "uid": "abc", "display_name": null, "avatar_url": null, "username": "snake", "jwt": "secret"}
 	var rows: Array = session.profile_rows()
 	var flat := JSON.stringify(rows)
 	check(flat.contains("snake") and flat.contains("Not set") and flat.contains("abc"), "the profile rows name the person")
 	check(not flat.contains("null") and not flat.contains("secret") and not flat.contains("logged_on"), "the profile rows hide raw fields")
 	session.profile = {}
+	check(session.error_text({"ok": false, "code": "game_mismatch"}) == session.GAME_MISMATCH_TEXT, "a host refusal for another game is put in words")
+	check(session.error_text({"error": {"message": "Nope"}}) == "Nope", "service messages pass through")
 
 	if _failed:
 		quit(1)

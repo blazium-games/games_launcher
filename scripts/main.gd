@@ -917,7 +917,7 @@ func _user(username: String) -> void:
 
 
 func _install(uid: String, channel: String) -> void:
-	_set_title("Installing")
+	_set_title("Installing %s" % Session.display_name(Session.game_title(uid), uid))
 	_install_uid = uid
 	if not Session.may_play(uid):
 		_note("Buy this game before installing")
@@ -933,11 +933,36 @@ func _install(uid: String, channel: String) -> void:
 		var listing := Session.files(uid)
 		_note(Installs.channel_missing_text(channel, listing.get("files", []), Installs.os_name()))
 		return
+	var name := Session.display_name(Session.game_title(uid), uid)
+	_note("Starting the download of %s" % name)
+	# A marker that goes away when the person leaves this page, so a late result never lands on another one.
+	var marker := Control.new()
+	marker.name = "InstallPage"
+	marker.visible = false
+	_body.add_child(marker)
+	var bar := ProgressBar.new()
+	bar.name = "InstallBar"
+	bar.show_percentage = false
+	bar.custom_minimum_size = Vector2(0, 10)
+	bar.max_value = 100
+	_body.add_child(bar)
 	var result: Dictionary = await Installs.install_file_with_progress(uid, file_uid)
+	if not is_instance_valid(marker) or not marker.is_inside_tree():
+		return
+	bar.queue_free()
 	if result.has("error"):
 		_note(_err(result))
+		_action("Try again", func () -> void:
+			Shell.install_game(uid, channel)
+		)
 	else:
-		_note(str(result.get("status", "Install failed")))
+		_note("%s is installed." % name)
+		_action("Play", func () -> void:
+			_launch(uid)
+		)
+		_action("Back to library", func () -> void:
+			Shell.show_page("library")
+		)
 
 
 func _install_prompt(uid: String, channel: String) -> void:
@@ -964,8 +989,11 @@ func _install_prompt(uid: String, channel: String) -> void:
 func _on_install_progress(game_uid: String, received: int, total: int) -> void:
 	if game_uid != _install_uid:
 		return
+	var bar := _body.get_node_or_null("InstallBar") as ProgressBar
 	if total > 0:
-		_note("Downloading %s / %s" % [_bytes(received), _bytes(total)])
+		if bar != null:
+			bar.value = 100.0 * float(received) / float(total)
+		_note("Downloading %s of %s (%d%%)" % [_bytes(received), _bytes(total), int(100.0 * float(received) / float(total))])
 	else:
 		_note("Downloading %s" % _bytes(received))
 
@@ -976,37 +1004,63 @@ func _checkout(uid: String) -> void:
 
 
 func _play(uid: String) -> void:
-	_set_title("Play")
-	if Session.may_play(uid):
-		_body.add_child(_line("Status: %s" % Installs.status(uid)))
-		var offer := Installs.offer_for(uid)
-		if not offer.is_empty():
-			_action("Update", func () -> void:
-				Shell.install_game(uid, str(offer.get("channel", "stable")))
-			)
+	var name := Session.display_name(Session.game_title(uid), uid)
+	_set_title(name)
+	if not Session.may_play(uid):
+		_pay_panel(uid)
+		return
+	var state := Installs.status(uid)
+	var card := Brand.panel()
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	var pills := HBoxContainer.new()
+	pills.add_theme_constant_override("separation", 8)
+	pills.add_child(Brand.status_pill(_library_state(uid), _library_tone(uid)))
+	var played := StoreInfo.play_time_text(Session.play_seconds(uid))
+	if played != "":
+		pills.add_child(Brand.label(played, "Muted"))
+	box.add_child(pills)
+	if state == "stopped":
+		box.add_child(_line("Not on this computer yet. Install it to play."))
+	elif state == "running":
+		box.add_child(_line("It is running now."))
+	card.add_child(box)
+	_body.add_child(card)
+	var offer := Installs.offer_for(uid)
+	if state == "stopped":
 		_action("Install", func () -> void:
 			Shell.install_game(uid, "")
 		)
-		_action("Launch", func () -> void:
-			var result := Installs.launch(uid)
-			if result.has("error"):
-				_note(_err(result))
-			else:
-				_note(str(result.get("status", "")))
+	elif state == "installed":
+		_action("Play", func () -> void:
+			_launch(uid)
 		)
-		_action("Chat", func () -> void:
-			Shell.open_chat_game(uid)
+	if not offer.is_empty():
+		_action("Update", func () -> void:
+			Shell.install_game(uid, str(offer.get("channel", "stable")))
 		)
-	else:
-		_pay_panel(uid)
+	_action("Write a review", func () -> void:
+		Shell.show_review(uid)
+	)
+	_action("Report a bug", func () -> void:
+		Shell.show_bug(uid)
+	)
+	_action("Chat", func () -> void:
+		Shell.open_chat_game(uid)
+	)
+	if state != "stopped":
+		_action("Uninstall", func () -> void:
+			_confirm_uninstall(uid, name)
+		)
 
 
 func _review(uid: String) -> void:
-	_set_title("Review")
+	var name := Session.display_name(Session.game_title(uid), uid)
+	_set_title("Review %s" % name)
 	var enjoyed := CheckBox.new()
 	enjoyed.text = "I enjoyed it"
 	var friends := CheckBox.new()
-	friends.text = "I would play with friends"
+	friends.text = "I would play it with friends"
 	var quality := SpinBox.new()
 	quality.min_value = 1
 	quality.max_value = 5
@@ -1014,29 +1068,33 @@ func _review(uid: String) -> void:
 	quality.custom_minimum_size = Vector2(120, 40)
 	quality.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	var text := TextEdit.new()
-	text.placeholder_text = "Review"
+	text.placeholder_text = "What did you think? (optional)"
 	text.custom_minimum_size = Vector2(0, 120)
 	_body.add_child(enjoyed)
 	_body.add_child(friends)
+	_body.add_child(Brand.label("Quality, 1 to 5", "Muted"))
 	_body.add_child(quality)
 	_body.add_child(text)
 	_action("Publish review", func () -> void:
 		var result := Session.write_review(uid, enjoyed.button_pressed, int(quality.value), friends.button_pressed, text.text)
-		_note("Review saved" if Session.ok(result) else _err(result))
+		_note("Thanks. Your review is published." if Session.ok(result) else _err(result))
 	)
 
 
 func _bug(uid: String) -> void:
-	_set_title("Bug report")
+	var name := Session.display_name(Session.game_title(uid), uid)
+	_set_title("Report a bug in %s" % name)
 	var text := TextEdit.new()
-	text.placeholder_text = "What happened?"
+	text.placeholder_text = "What happened? What did you expect?"
 	text.custom_minimum_size = Vector2(0, 120)
 	_body.add_child(text)
 	_action("Send report", func () -> void:
+		if text.text.strip_edges().is_empty():
+			_note("Describe what happened first.")
+			return
 		var result := Session.report_bug(uid, text.text)
-		_note("Report sent" if Session.ok(result) else _err(result))
+		_note("Thanks. Your report was sent to the developer." if Session.ok(result) else _err(result))
 	)
-
 
 func _redeem(code: String) -> void:
 	_set_title("Redeem a key")
@@ -1202,7 +1260,7 @@ func _editions(body: Dictionary, parent: Node = null) -> void:
 	box.add_child(_heading("Editions"))
 	for sku in skus:
 		if sku is Dictionary:
-			box.add_child(_line("%s — %s" % [str(sku.get("name", "")), _money(int(sku.get("price_cents", 0)))]))
+			box.add_child(_line("%s � %s" % [str(sku.get("name", "")), _money(int(sku.get("price_cents", 0)))]))
 	card.add_child(box)
 	host.add_child(card)
 
@@ -1226,7 +1284,7 @@ func _changelog(uid: String, body: Dictionary, log: Dictionary = {}, parent: Nod
 	box.add_child(_heading("Changelog"))
 	for entry in rows:
 		if entry is Dictionary:
-			box.add_child(_line("%s — %s" % [str(entry.get("title", "")), str(entry.get("description", entry.get("created_at", "")))]))
+			box.add_child(_line("%s � %s" % [str(entry.get("title", "")), str(entry.get("description", entry.get("created_at", "")))]))
 	card.add_child(box)
 	host.add_child(card)
 
@@ -1267,9 +1325,7 @@ func _money(cents: int) -> String:
 
 
 func _bytes(n: int) -> String:
-	if n < 1024:
-		return "%s B" % n
-	return "%s KB" % (n / 1024)
+	return StoreInfo.bytes_text(n)
 
 
 func _host() -> Node:
@@ -1492,21 +1548,37 @@ func _owned_row(row: Dictionary) -> void:
 	title.add_theme_font_size_override("font_size", 16)
 	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(title)
-	box.add_child(Brand.status_pill(_library_state(uid), _library_tone(uid)))
+	var pills := HBoxContainer.new()
+	pills.add_theme_constant_override("separation", 8)
+	pills.add_child(Brand.status_pill(_library_state(uid), _library_tone(uid)))
+	var played := StoreInfo.play_time_text(int(row.get("play_seconds", 0)))
+	if played != "":
+		pills.add_child(Brand.label(played, "Muted"))
+	box.add_child(pills)
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 8)
-	actions.add_child(_press("Play", "PrimaryButton", func () -> void:
-		Shell.show_play_card(uid)
-	))
+	var state := Installs.status(uid)
+	if state == "stopped":
+		actions.add_child(_press("Install", "PrimaryButton", func () -> void:
+			Shell.install_game(uid, "")
+		))
+	elif state == "installed":
+		actions.add_child(_press("Play", "PrimaryButton", func () -> void:
+			_launch(uid)
+		))
 	var offer := Installs.offer_for(uid)
 	if not offer.is_empty():
 		var update_channel := str(offer.get("channel", "stable"))
 		actions.add_child(_press("Update", "Button", func () -> void:
 			Shell.install_game(uid, update_channel)
 		))
-	actions.add_child(_press("Uninstall", "QuietButton", func () -> void:
-		_confirm_uninstall(uid, name)
+	actions.add_child(_press("Details", "Button", func () -> void:
+		Shell.show_play_card(uid)
 	))
+	if state != "stopped":
+		actions.add_child(_press("Uninstall", "QuietButton", func () -> void:
+			_confirm_uninstall(uid, name)
+		))
 	box.add_child(actions)
 	row_box.add_child(box)
 	card.add_child(row_box)
@@ -1520,11 +1592,20 @@ func _library_state(uid: String) -> String:
 		"installed":
 			return "Installed"
 		"stopped":
-			return "Stopped"
+			return "Not installed"
 		"running":
 			return "Running"
 		_:
 			return Installs.status(uid)
+
+
+## Starts an installed game and says plainly what happened.
+func _launch(uid: String) -> void:
+	var result := Installs.launch(uid)
+	if bool(result.get("ok", false)):
+		_note("Started. It opens in its own window.")
+	else:
+		_note(_err(result))
 
 
 func _library_tone(uid: String) -> String:
@@ -1565,7 +1646,7 @@ func _revoked_row(uid: String) -> void:
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_theme_constant_override("separation", 8)
 	box.add_child(Brand.label(name, "Section"))
-	box.add_child(Brand.status_pill("License revoked", "muted"))
+	box.add_child(Brand.status_pill("No longer in your library", "muted"))
 	box.add_child(_press("Uninstall", "QuietButton", func () -> void:
 		_confirm_uninstall(uid, name)
 	))
@@ -1617,7 +1698,8 @@ func _clear() -> void:
 		return
 	for child in _body.get_children():
 		_body.remove_child(child)
-		child.free()
+		# A pressed button is still emitting while the page is rebuilt, so it is freed after the signal.
+		child.queue_free()
 
 
 func _rows(body: Dictionary, keys: Array) -> Array:
@@ -1628,7 +1710,4 @@ func _rows(body: Dictionary, keys: Array) -> Array:
 
 
 func _err(result: Dictionary) -> String:
-	var err = result.get("error", {})
-	if err is Dictionary:
-		return str(err.get("message", "Request failed"))
-	return str(result.get("error", "Request failed"))
+	return Session.error_text(result)

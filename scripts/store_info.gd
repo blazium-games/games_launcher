@@ -201,3 +201,26 @@ static func similar(details_doc: Dictionary) -> Array:
 	if out.size() > 6:
 		out.resize(6)
 	return out
+
+
+## "Played 3 h 20 min" for a library row. Nothing before the first minute.
+static func play_time_text(seconds: int) -> String:
+	if seconds < 60:
+		return ""
+	var minutes := seconds / 60
+	if minutes < 60:
+		return "Played %d min" % minutes
+	var hours := minutes / 60
+	var rest := minutes % 60
+	return "Played %d h" % hours if rest == 0 else "Played %d h %d min" % [hours, rest]
+
+
+## "45.8 MB" for a download. Whole bytes and KB stay whole, bigger sizes get one decimal.
+static func bytes_text(n: int) -> String:
+	if n < 1024:
+		return "%d B" % n
+	if n < 1024 * 1024:
+		return "%d KB" % (n / 1024)
+	if n < 1024 * 1024 * 1024:
+		return "%.1f MB" % (float(n) / (1024.0 * 1024.0))
+	return "%.2f GB" % (float(n) / (1024.0 * 1024.0 * 1024.0))

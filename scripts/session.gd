@@ -336,8 +336,15 @@ func write_review(game_uid: String, enjoyed: bool, quality: int, with_friends: b
 	return payload(call_host("write_review", [game_uid, enjoyed, quality, with_friends, text]))
 
 
+const GAME_MISMATCH_TEXT := "The launcher cannot do that for this game right now. Use the report button inside the game, or write to the developer from the game page on blazium.games."
+
+
 func report_bug(game_uid: String, message: String) -> Dictionary:
-	return payload(call_host("report_bug", [game_uid, message, OS.get_name(), Engine.get_architecture_name()]))
+	var result := payload(call_host("report_bug", [game_uid, message, OS.get_name(), Engine.get_architecture_name()]))
+	# The host only lets a launcher call act on the game that is connected to it. Say so in words.
+	if str(result.get("code", "")) == "game_mismatch" and not result.has("error"):
+		result["error"] = GAME_MISMATCH_TEXT
+	return result
 
 
 func friends() -> Dictionary:
@@ -583,6 +590,8 @@ func public_user(username: String) -> Dictionary:
 
 
 func error_text(result: Dictionary) -> String:
+	if str(result.get("code", "")) == "game_mismatch" and not result.has("error"):
+		return GAME_MISMATCH_TEXT
 	var err = result.get("error", "")
 	if err is Dictionary:
 		var message := str(err.get("message", "")).strip_edges()
@@ -704,7 +713,11 @@ func sign_out() -> void:
 ## What the person or an agent may see about the session. The token never appears here.
 ## A JSON null must read as empty, not as the word "<null>".
 static func text_of(value: Variant) -> String:
-	return "" if value == null else str(value).strip_edges()
+	if value == null:
+		return ""
+	var text := str(value).strip_edges()
+	# The host turns a JSON null into this word before the launcher sees it.
+	return "" if text == "<null>" else text
 
 
 ## What the Profile page shows: only what a person recognises, never raw fields or tokens.

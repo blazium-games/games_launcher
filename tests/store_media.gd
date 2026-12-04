@@ -182,6 +182,15 @@ func _run() -> void:
 			letter_hidden = false
 	check(letter_hidden, "the placeholder letter is hidden behind a real picture")
 
+	check(StoreInfo.play_time_text(0) == "" and StoreInfo.play_time_text(59) == "", "under a minute shows nothing")
+	check(StoreInfo.play_time_text(600) == "Played 10 min", "minutes")
+	check(StoreInfo.play_time_text(3600) == "Played 1 h", "whole hours")
+	check(StoreInfo.play_time_text(12000) == "Played 3 h 20 min", "hours and minutes")
+
+	check(StoreInfo.bytes_text(500) == "500 B" and StoreInfo.bytes_text(2048) == "2 KB", "small sizes stay whole")
+	check(StoreInfo.bytes_text(48 * 1024 * 1024) == "48.0 MB", "megabytes get a decimal")
+	check(StoreInfo.bytes_text(3 * 1024 * 1024 * 1024) == "3.00 GB", "gigabytes")
+
 	if _failed:
 		quit(1)
 		return

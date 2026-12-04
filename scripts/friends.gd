@@ -133,12 +133,10 @@ func _friend(row: Dictionary, _playing: Dictionary) -> void:
 	if username.is_empty():
 		return
 	var line := HBoxContainer.new()
-	line.add_child(_label(username))
-	var chat := Brand.button("Chat")
-	chat.pressed.connect(func () -> void:
-		Shell.open_chat_friend(username)
-	)
-	line.add_child(chat)
+	line.add_theme_constant_override("separation", 10)
+	var name_label := _label(username)
+	name_label.custom_minimum_size = Vector2(110, 0)
+	line.add_child(name_label)
 	var presence: Variant = row.get("presence", {})
 	var state := ""
 	var game_name := ""
@@ -147,9 +145,15 @@ func _friend(row: Dictionary, _playing: Dictionary) -> void:
 		var game: Variant = presence.get("game", {})
 		if game is Dictionary:
 			game_name = str(game.get("name", ""))
-	if state != "":
-		var where := game_name if game_name != "" else state
-		line.add_child(_label(where))
+	var where := game_name if game_name != "" else state
+	var presence_label := _label(where if where != "" else "offline", "Muted")
+	presence_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	line.add_child(presence_label)
+	var chat := Brand.button("Chat")
+	chat.pressed.connect(func () -> void:
+		Shell.open_chat_friend(username)
+	)
+	line.add_child(chat)
 	var invite := Brand.button("Invite")
 	invite.pressed.connect(func () -> void:
 		_invite(username)
@@ -178,9 +182,8 @@ func _invite(username: String) -> void:
 		if uid.is_empty():
 			return
 		var title := Session.game_title(uid)
-		Confirm.ask("invite", "Invite this friend?", Session.display_name(title, uid), func () -> void:
-			IrcClient.send_invite(username, uid)
-			_status.text = "Invite sent"
+		Confirm.ask("invite", "Invite %s?" % username, "Invite %s to play %s" % [username, Session.display_name(title, uid)], func () -> void:
+			_status.text = "Invite sent to %s" % username if IrcClient.send_invite(username, uid) else "The invite was not sent. Open Chat first so you are connected."
 		)
 	)
 	_invite_picker = pick

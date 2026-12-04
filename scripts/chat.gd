@@ -64,17 +64,26 @@ func _on_status(text: String) -> void:
 		_retry = null
 
 
+## Chat connects when a chat is opened, not before. Say so while it does.
+func _connect() -> void:
+	if not IrcClient.connected and _status != null and _status.text == "":
+		_status.text = "Connecting to chat"
+	IrcClient.connect_session()
+
+
 func open_friend(username: String) -> void:
 	username = username.strip_edges().to_lower()
 	if username.is_empty():
 		return
 	_ensure("friend:" + username, username, false)
+	_connect()
 
 
 func open_game(game_uid: String) -> void:
 	if game_uid.is_empty():
 		return
 	_ensure("game:" + game_uid, game_uid, true)
+	_connect()
 	IrcClient.join_game(game_uid)
 
 
@@ -141,8 +150,8 @@ func _ensure(key: String, title: String, game: bool) -> void:
 			if uid.is_empty():
 				return
 			var game_name := Session.display_name(Session.game_title(uid), uid)
-			Confirm.ask("invite", "Invite %s?" % title, "Invite to %s" % game_name, func () -> void:
-				IrcClient.send_invite(title, uid)
+			Confirm.ask("invite", "Invite %s?" % title, "Invite %s to play %s" % [title, game_name], func () -> void:
+				_status.text = "Invite sent to %s" % title if IrcClient.send_invite(title, uid) else "The invite was not sent. Check that chat is connected."
 			)
 		)
 		row.add_child(pick)
@@ -177,7 +186,14 @@ func _on_line(channel: String, nick: String, text: String, at: int) -> void:
 			)
 			var page: VBoxContainer = invite_log.get_parent()
 			if page != null:
+				# One Join button per game: a repeated invite replaces the old one and cannot pile them up.
+				var old := page.get_node_or_null("Join_" + uid)
+				if old != null:
+					page.remove_child(old)
+					old.queue_free()
+				join.name = "Join_" + uid
 				page.add_child(join)
+				page.move_child(join, invite_log.get_index() + 1)
 		return
 	var key := ""
 	if channel.begins_with("#"):

@@ -229,8 +229,12 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 				_outcome("send", {"ok": true} if sent else {"ok": false, "error": "Not connected to chat. The message was not sent."}, "Message sent to %s" % shown)
 			)
 		"invite":
-			return Confirm.ask("invite", "Invite this friend?", str(args.get("username", "")), func ():
-				IrcClient.send_invite(str(args.get("username", "")), str(args.get("game_uid", "")))
+			var friend := str(args.get("username", "")).strip_edges().to_lower()
+			var invite_uid := str(args.get("game_uid", "")).strip_edges()
+			var invite_game := Session.display_name(Session.game_title(invite_uid), invite_uid)
+			return Confirm.ask("invite", "Invite %s?" % friend, "Invite %s to play %s" % [friend, invite_game], func ():
+				var invited := IrcClient.send_invite(friend, invite_uid)
+				_outcome("invite", {"ok": true} if invited else {"ok": false, "error": "The invite was not sent. Check that chat is connected."}, "Invite sent to %s" % friend)
 			)
 		"join_channel":
 			IrcClient.join_game(str(args.get("game_uid", "")))

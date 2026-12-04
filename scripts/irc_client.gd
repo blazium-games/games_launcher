@@ -149,10 +149,10 @@ func send_privmsg(target: String, text: String) -> bool:
 	return true
 
 
-func send_invite(username: String, game_uid: String) -> void:
+func send_invite(username: String, game_uid: String) -> bool:
 	if not target_ok(username) or not UriRouter.valid_uid(game_uid):
-		return
-	send_privmsg(username, "PLAY:%s" % game_uid)
+		return false
+	return send_privmsg(username, "PLAY:%s" % game_uid)
 
 
 func _send(text: String) -> void:

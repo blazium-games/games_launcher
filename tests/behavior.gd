@@ -217,6 +217,12 @@ func _free_games(session: Node) -> void:
 	check(session.price_is_free({"price_cents": 0}), "a zero price is free")
 	check(session.price_is_free({"data": {"game": {"price_cents": 0, "name": "Retro Snake"}}}), "a zero price inside the listing is free")
 	check(not session.price_is_free({"price_cents": 500}), "a price is not free")
+	var nested := {"asset": {"name": "Legends SRD Tactics", "username": "nextborngames"}, "builds": []}
+	check(session.overview_text(nested, ["name"]) == "Legends SRD Tactics", "the game name is read from under asset")
+	check(session.overview_text(nested, ["username", "developer"]) == "nextborngames", "the owner is read from under asset")
+	check(session.overview_text({"name": "Flat"}, ["name"]) == "Flat", "a flat overview still works")
+	check(session.overview_text({}, ["name"]) == "", "an empty overview has no name")
+	check(session.overview_text({"success": false, "error": "x", "name": "no"}, ["name"]) == "", "a failed overview has no name")
 	check(not session.price_is_free({}), "an empty answer is never free")
 	check(not session.price_is_free({"success": false, "error": "Game not found"}), "a failed lookup is never free")
 	check(not session.price_is_free({"name": "No price field"}), "a listing without a price is never free")

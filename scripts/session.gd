@@ -428,7 +428,7 @@ func listing(game_uid: String) -> Dictionary:
 	var owned := _uid_in_library(lib, game_uid)
 	var seconds := _seconds_in_library(lib, game_uid)
 	var overview_body := overview(game_uid)
-	var owner := str(overview_body.get("username", overview_body.get("developer", "")))
+	var owner := overview_text(overview_body, ["username", "developer"])
 	if owner != "":
 		remember_owner(game_uid, owner)
 	return {
@@ -438,6 +438,27 @@ func listing(game_uid: String) -> Dictionary:
 		"free": price_is_free(overview_body),
 		"may_write": owned or seconds > 0,
 	}
+
+
+## The first non-empty text among keys, at the top of an overview or under asset, game, overview or data.
+func overview_text(body: Dictionary, keys: Array) -> String:
+	if body.is_empty() or not ok(body):
+		return ""
+	var found: Variant = _find_text(body, keys)
+	return "" if found == null else str(found).strip_edges()
+
+
+func _find_text(node: Variant, keys: Array) -> Variant:
+	if not (node is Dictionary):
+		return null
+	for key in keys:
+		if node.has(key) and node[key] != null and str(node[key]).strip_edges() != "":
+			return node[key]
+	for nest in ["asset", "game", "overview", "data"]:
+		var inner: Variant = _find_text(node.get(nest), keys)
+		if inner != null:
+			return inner
+	return null
 
 
 func overview(game_uid: String) -> Dictionary:
@@ -823,7 +844,7 @@ func game_title(game_uid: String) -> String:
 				_titles[uid] = title
 				return title
 	var body := overview(uid)
-	var name := str(body.get("name", "")).strip_edges()
+	var name := overview_text(body, ["name"])
 	if name != "" and name != uid:
 		_titles[uid] = name
 		return name

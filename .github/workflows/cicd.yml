@@ -571,6 +571,8 @@ jobs:
           out.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
           print(f"Wrote {out} with {len(downloads)} download(s)")
           PY
+          # Every installer must be listed with a checksum, or the launcher's update check skips the release.
+          python3 ci/check_launcher_catalog.py --catalog dist/launcher.json --version "$VERSION" --dist dist
           mapfile -t files < <(find dist -type f)
           if gh release view "$tag" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "$tag" "${files[@]}" --repo "${GITHUB_REPOSITORY}" --clobber
@@ -627,6 +629,9 @@ jobs:
             got="$(curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors "https://cdn.blazium.online/launcher/${VERSION}/${name}" | sha256sum | cut -d' ' -f1)"
             test "$expected" = "$got"
           done
+          curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors "https://cdn.blazium.online/launcher/launcher.json" -o dist/launcher-live.json
+          python3 ci/check_launcher_catalog.py --catalog dist/launcher-live.json --version "$VERSION" --dist dist
+          python3 -c 'print("live catalog checked")'
           curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors "https://cdn.blazium.online/launcher/launcher.json" \
             | python3 -c 'import json, os, sys; sys.exit(0 if json.load(sys.stdin)["latest"] == os.environ["VERSION"] else 1)'
       - name: Publish download files

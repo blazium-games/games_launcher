@@ -49,7 +49,9 @@ static func install(node: Node) -> void:
 	var window := node.get_window()
 	if window != null:
 		window.theme = built
-		window.title = "Blazium Games"
+		# Only the main window carries the product name. Friends and Chat keep their own titles.
+		if node.is_inside_tree() and window == node.get_tree().root:
+			window.title = "Blazium Games"
 	RenderingServer.set_default_clear_color(BG)
 	_apply_icon()
 

@@ -10,10 +10,10 @@ var _invite_send: Button
 
 
 func _ready() -> void:
-	title = "Friends"
 	min_size = Vector2i(420, 480)
 	size = Vector2i(480, 640)
 	Brand.install(self)
+	title = "Friends"
 	close_requested.connect(hide)
 	var backdrop := ColorRect.new()
 	backdrop.color = Brand.BG
@@ -71,25 +71,37 @@ func refresh() -> void:
 	var friends := Session.friends()
 	var playing := {"playing": Session.playing_from(friends)}
 	_status.text = "" if Session.ok(friends) else _err(friends)
-	_section("Requests")
-	for row in _rows(friends, ["requests", "incoming"]):
+	var incoming := _rows(friends, ["requests", "incoming"])
+	_section("Requests", incoming.size())
+	for row in incoming:
 		if row is Dictionary:
 			_request(row)
-	_section("Outgoing")
-	for row in _rows(friends, ["outgoing"]):
+	if incoming.is_empty():
+		_empty("No one is asking to be your friend.")
+	var outgoing := _rows(friends, ["outgoing"])
+	_section("Sent", outgoing.size())
+	for row in outgoing:
 		if row is Dictionary:
-			_box.add_child(_label("Waiting on %s" % str(row.get("username", ""))))
-	_section("Friends")
-	for row in _rows(friends, ["friends"]):
+			_box.add_child(_label("Waiting for %s to answer" % str(row.get("username", ""))))
+	if outgoing.is_empty():
+		_empty("You have no requests waiting.")
+	var mine := _rows(friends, ["friends"])
+	_section("Friends", mine.size())
+	for row in mine:
 		if row is Dictionary:
 			_friend(row, playing)
-	_section("Playing")
-	for row in _rows(playing, ["playing", "friends"]):
+	if mine.is_empty():
+		_empty("No friends yet. Type a username above to add one.")
+	var now_playing := _rows(playing, ["playing", "friends"])
+	_section("Playing now", now_playing.size())
+	for row in now_playing:
 		if row is Dictionary:
 			var who := str(row.get("username", row.get("name", "")))
 			var game := str(row.get("game_name", row.get("name", "")))
 			if who != "":
 				_box.add_child(_label("%s is playing %s" % [who, game]))
+	if now_playing.is_empty():
+		_empty("None of your friends are playing right now.")
 
 
 func _request(row: Dictionary) -> void:
@@ -200,8 +212,12 @@ func _clear_invite_picker() -> void:
 	_invite_send = null
 
 
-func _section(title: String) -> void:
-	_box.add_child(_label(title, "Section"))
+func _section(title: String, count: int = -1) -> void:
+	_box.add_child(_label(title if count < 0 else "%s (%d)" % [title, count], "Section"))
+
+
+func _empty(text: String) -> void:
+	_box.add_child(_label(text, "Muted"))
 
 
 func _label(text: String, variation: String = "Body") -> Label:

@@ -10,10 +10,10 @@ var _retry: Button
 
 
 func _ready() -> void:
-	title = "Chat"
 	min_size = Vector2i(480, 420)
 	size = Vector2i(640, 520)
 	Brand.install(self)
+	title = "Chat"
 	close_requested.connect(hide)
 	var backdrop := ColorRect.new()
 	backdrop.color = Brand.BG
@@ -89,7 +89,7 @@ func _ensure(key: String, title: String, game: bool) -> void:
 	if not IrcClient.can_open_tab(_pages.size()):
 		return
 	var page := VBoxContainer.new()
-	page.name = title
+	page.name = Session.display_name(Session.game_title(title), title) if game else title
 	var log := RichTextLabel.new()
 	log.bbcode_enabled = false
 	log.scroll_following = true
@@ -119,18 +119,27 @@ func _ensure(key: String, title: String, game: bool) -> void:
 	row.add_child(send)
 	if not game:
 		var invite := Brand.button("Invite")
-		var uid_box := LineEdit.new()
-		uid_box.placeholder_text = "game id"
-		uid_box.custom_minimum_size = Vector2(120, 40)
+		var pick := OptionButton.new()
+		pick.custom_minimum_size = Vector2(160, 40)
+		for owned in Session.owned_games():
+			if owned is Dictionary:
+				var uid_text := str(owned.get("game_uid", ""))
+				pick.add_item(Session.display_name(Session.game_title(uid_text), uid_text))
+				pick.set_item_metadata(pick.item_count - 1, uid_text)
+		invite.disabled = pick.item_count == 0
+		invite.tooltip_text = "Pick a game from your library to invite them to" if pick.item_count > 0 else "You own no games to invite them to"
 		invite.pressed.connect(func () -> void:
-			var uid := uid_box.text.strip_edges()
+			if pick.item_count == 0:
+				return
+			var uid := str(pick.get_item_metadata(pick.selected))
 			if uid.is_empty():
 				return
-			Confirm.ask("invite", "Invite this friend?", title, func () -> void:
+			var game_name := Session.display_name(Session.game_title(uid), uid)
+			Confirm.ask("invite", "Invite %s?" % title, "Invite to %s" % game_name, func () -> void:
 				IrcClient.send_invite(title, uid)
 			)
 		)
-		row.add_child(uid_box)
+		row.add_child(pick)
 		row.add_child(invite)
 	page.add_child(row)
 	_tabs.add_child(page)

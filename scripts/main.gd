@@ -593,17 +593,20 @@ func _wallet() -> void:
 	rule.color = Brand.LINE
 	rule.custom_minimum_size = Vector2(0, 1)
 	box.add_child(rule)
+	# The server counts cents. The player counts dollars.
+	box.add_child(Brand.label("Amount to add (US dollars)", "Muted"))
 	var amount := SpinBox.new()
-	amount.min_value = Session.top_up_min_cents()
-	amount.max_value = Session.top_up_max_cents()
-	amount.step = 100
-	amount.value = mini(maxi(1000, Session.top_up_min_cents()), Session.top_up_max_cents())
+	amount.min_value = ceili(Session.top_up_min_cents() / 100.0)
+	amount.max_value = maxi(int(amount.min_value), Session.top_up_max_cents() / 100)
+	amount.step = 1
+	amount.prefix = "$"
+	amount.value = clampf(10.0, amount.min_value, amount.max_value)
 	amount.custom_minimum_size = Vector2(180, 40)
 	amount.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	box.add_child(amount)
 	_action_host = box
 	_action("Add funds", func () -> void:
-		var cents := int(amount.value)
+		var cents := int(round(amount.value * 100.0))
 		if cents < Session.top_up_min_cents() or cents > Session.top_up_max_cents():
 			_note(Session.top_up_refusal())
 			return
@@ -1259,7 +1262,7 @@ func _editions(body: Dictionary, parent: Node = null) -> void:
 	box.add_child(_heading("Editions"))
 	for sku in skus:
 		if sku is Dictionary:
-			box.add_child(_line("%s � %s" % [str(sku.get("name", "")), _money(int(sku.get("price_cents", 0)))]))
+			box.add_child(_line("%s - %s" % [str(sku.get("name", "")), _money(int(sku.get("price_cents", 0)))]))
 	card.add_child(box)
 	host.add_child(card)
 
@@ -1283,7 +1286,13 @@ func _changelog(uid: String, body: Dictionary, log: Dictionary = {}, parent: Nod
 	box.add_child(_heading("Changelog"))
 	for entry in rows:
 		if entry is Dictionary:
-			box.add_child(_line("%s � %s" % [str(entry.get("title", "")), str(entry.get("description", entry.get("created_at", "")))]))
+			var entry_title := str(entry.get("title", "")).strip_edges()
+			var entry_text := str(entry.get("description", entry.get("created_at", ""))).strip_edges()
+			# Some entries repeat the title as the description. Say it once.
+			var entry_line := entry_title if entry_text == "" or entry_text == entry_title else ("%s - %s" % [entry_title, entry_text] if entry_title != "" else entry_text)
+			var entry_label := _line(entry_line)
+			entry_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			box.add_child(entry_label)
 	card.add_child(box)
 	host.add_child(card)
 
@@ -1634,6 +1643,9 @@ func _revoked_row(uid: String) -> void:
 	if title == "":
 		title = Session.game_title(uid)
 	var name := Session.display_name(title, uid)
+	if name == "This game":
+		# An old install with no saved title. Say what it is instead of "This game".
+		name = "Installed game"
 	var card := Brand.panel()
 	var row_box := HBoxContainer.new()
 	row_box.add_theme_constant_override("separation", 14)

@@ -358,3 +358,10 @@ def test_launcher_mcp_bearer_is_published_owner_only():
     assert "mcp_token" in remote
     assert "OwnerOnlyFile.write" in remote
 
+
+
+def test_scripts_hold_no_replacement_characters():
+    # A U+FFFD in a script is a damaged character that shows up on screen as a box or a question mark.
+    root = Path(__file__).resolve().parents[2] / "scripts"
+    bad = [p.name for p in root.glob("*.gd") if "\ufffd" in p.read_text(encoding="utf-8")]
+    assert bad == []

@@ -41,6 +41,7 @@ SCRIPTS = [
     "res://tests/mod_launch_overwrite.gd",
     "res://tests/store_media.gd",
     "res://tests/player_mcp.gd",
+    "res://tests/chat_persistence.gd",
 ]
 
 

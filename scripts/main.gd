@@ -11,6 +11,8 @@ var _scroll: ScrollContainer
 var _pad: MarginContainer
 var _body: VBoxContainer
 var _chrome_box: Control
+var _chat_button: Button
+var _chat_state: Label
 var _sample: Label
 var _nav: Dictionary = {}
 var _actions: HFlowContainer
@@ -159,6 +161,24 @@ func _chrome() -> Control:
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bar.add_child(spacer)
+	_chat_state = Brand.label(IrcClient.state_text(), "Muted")
+	_chat_state.add_theme_font_size_override("font_size", 12)
+	_chat_state.clip_text = true
+	_chat_state.custom_minimum_size = Vector2(120, 0)
+	_chat_state.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	bar.add_child(_chat_state)
+	_chat_button = Brand.button("Chat", "NavLink")
+	_chat_button.custom_minimum_size = Vector2(72, 36)
+	_chat_button.add_theme_font_size_override("font_size", 14)
+	_chat_button.pressed.connect(func () -> void:
+		Shell.open_chat()
+	)
+	bar.add_child(_chat_button)
+	IrcClient.state_changed.connect(func (text: String) -> void:
+		_chat_state.text = text
+	)
+	ChatStore.unread_changed.connect(_on_unread)
+	_on_unread(ChatStore.total_unread())
 	wrap.add_child(bar)
 	var rule := ColorRect.new()
 	rule.color = Brand.LINE
@@ -166,6 +186,13 @@ func _chrome() -> Control:
 	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	wrap.add_child(rule)
 	return wrap
+
+
+func _on_unread(total: int) -> void:
+	if _chat_button == null:
+		return
+	_chat_button.text = "Chat (%d)" % total if total > 0 else "Chat"
+	_chat_button.tooltip_text = "%d unread" % total if total > 0 else "Open chat"
 
 
 func _fit_body() -> void:

@@ -232,8 +232,15 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			var shown := "%s chat" % Session.display_name(Session.game_title(raw_target), raw_target) if is_game else raw_target
 			var message := str(args.get("text", ""))
 			return Confirm.ask("send", "Send this message?", "To %s: %s" % [shown, message], func ():
-				var sent := IrcClient.send_privmsg(channel, message)
-				_outcome("send", {"ok": true} if sent else {"ok": false, "error": "Not connected to chat. The message was not sent."}, "Message sent to %s" % shown)
+				if is_game:
+					# The same path as the Chat window: the chat is opened in the store and joined, window or not.
+					ChatStore.open(ChatStore.key_game(raw_target), Session.display_name(Session.game_title(raw_target), raw_target), true, raw_target.to_lower(), channel)
+					IrcClient.join_game(raw_target)
+				var sent: Dictionary = IrcClient.send_message(channel, message)
+				var done := "Message sent to %s" % shown
+				if bool(sent.get("queued", false)):
+					done = "Chat is reconnecting. The message to %s will be sent when it is back." % shown
+				_outcome("send", {"ok": bool(sent.get("ok", false)), "error": str(sent.get("error", ""))} if not bool(sent.get("ok", false)) else {"ok": true, "queued": bool(sent.get("queued", false))}, done)
 			)
 		"invite":
 			var friend := str(args.get("username", "")).strip_edges().to_lower()

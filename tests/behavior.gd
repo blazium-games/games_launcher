@@ -564,8 +564,13 @@ func _sweep(installs: Node, session: Node, updates: Node, router: Node) -> void:
 	var echoed := {"n": 0}
 	if not irc.line.is_connected(_count_echo.bind(echoed)):
 		irc.line.connect(_count_echo.bind(echoed))
-	check(not irc.send_privmsg("friend", "hello"), "an unsent chat line is refused")
-	check(int(echoed["n"]) == 0, "an unsent chat line is not echoed")
+	check(irc.send_privmsg("friend", "hello"), "a message while offline is kept for later")
+	check(irc.outbox_size() == 1, "the kept message waits in the outbox")
+	check(int(echoed["n"]) == 0, "a kept message is not echoed as sent")
+	irc._outbox.clear()
+	irc.login_refused = true
+	check(not irc.send_privmsg("friend", "hello"), "a message is refused when chat login was refused")
+	irc.login_refused = false
 	irc._on_line(":irc.blazium.online 904 me :You are banned")
 	check(irc.login_refused and irc._tls == null and irc._retry_msec == 0, "sasl 904 closes chat and does not retry")
 	irc.note_disconnect()

@@ -1,12 +1,16 @@
 extends Window
-## One window, one tab per friend or game channel. Sending and invites wait for confirm.
+## One window, one tab per friend or game channel. It only draws what ChatStore holds: the connection
+## and the history live outside this window, so closing it loses nothing and reopening shows everything.
+## Sending and invites wait for confirm.
 
 const Brand := preload("res://scripts/brand.gd")
 
 var _tabs: TabContainer
 var _pages: Dictionary = {}
+var _state: Label
 var _status: Label
 var _retry: Button
+var _empty: Label
 
 
 func _ready() -> void:
@@ -15,6 +19,7 @@ func _ready() -> void:
 	Brand.install(self)
 	title = "Chat"
 	close_requested.connect(hide)
+	visibility_changed.connect(_sync_viewing)
 	var backdrop := ColorRect.new()
 	backdrop.color = Brand.BG
 	backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -30,20 +35,40 @@ func _ready() -> void:
 	var root := VBoxContainer.new()
 	root.add_theme_constant_override("separation", 8)
 	margin.add_child(root)
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 12)
+	root.add_child(head)
+	_state = Brand.label(IrcClient.state_text(), "Muted")
+	head.add_child(_state)
 	_status = Brand.label("", "Muted")
-	root.add_child(_status)
+	_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.clip_text = true
+	head.add_child(_status)
+	_empty = Brand.label("No chats yet. Open one from Friends, or from a game's page.", "Muted")
+	_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	root.add_child(_empty)
 	_tabs = TabContainer.new()
 	_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	root.add_child(_tabs)
-	if not IrcClient.line.is_connected(_on_line):
-		IrcClient.line.connect(_on_line)
-	if not IrcClient.joined.is_connected(_on_joined):
-		IrcClient.joined.connect(_on_joined)
+	var bar := _tabs.get_tab_bar()
+	bar.tab_close_display_policy = TabBar.CLOSE_BUTTON_SHOW_ALWAYS
+	bar.tab_close_pressed.connect(_on_tab_close)
+	_tabs.tab_changed.connect(func (_i: int) -> void: _sync_viewing())
 	if not IrcClient.status.is_connected(_on_status):
 		IrcClient.status.connect(_on_status)
+	if not IrcClient.state_changed.is_connected(_on_state):
+		IrcClient.state_changed.connect(_on_state)
+	ChatStore.opened.connect(_on_opened)
+	ChatStore.closed.connect(_on_closed)
+	ChatStore.line_added.connect(_on_line_added)
+	ChatStore.changed.connect(_on_changed)
+	ChatStore.unread_changed.connect(func (_total: int) -> void: _refresh_titles())
+	for key in ChatStore.order:
+		_build(str(key))
 
 
-## Forget every tab and message. Used when the account signs out.
+## Forget every tab. Used when the account signs out; the store itself is cleared by the connection.
 func reset() -> void:
 	if _tabs != null:
 		for page in _tabs.get_children():
@@ -56,6 +81,11 @@ func reset() -> void:
 
 func tab_count() -> int:
 	return _pages.size()
+
+
+func _on_state(text: String) -> void:
+	if _state != null:
+		_state.text = text
 
 
 func _on_status(text: String) -> void:
@@ -79,27 +109,42 @@ func _on_status(text: String) -> void:
 		_retry = null
 
 
-## Chat connects when a chat is opened, not before. Say so while it does.
-func _connect() -> void:
-	if not IrcClient.connected and _status != null and _status.text == "":
-		_status.text = "Connecting to chat"
-	IrcClient.connect_session()
-
-
 func open_friend(username: String) -> void:
 	username = username.strip_edges().to_lower()
 	if username.is_empty():
 		return
-	_ensure("friend:" + username, username, false)
-	_connect()
+	var key := ChatStore.key_friend(username)
+	var made := ChatStore.open(key, username, false)
+	if not bool(made.get("ok", false)):
+		_status.text = str(made.get("error", ""))
+		return
+	_show(key)
+	IrcClient.ensure_connected()
 
 
 func open_game(game_uid: String) -> void:
-	if game_uid.is_empty():
+	var uid := game_uid.strip_edges().to_lower()
+	if uid.is_empty():
 		return
-	_ensure("game:" + game_uid, game_uid, true)
-	_connect()
-	IrcClient.join_game(game_uid)
+	var key := ChatStore.key_game(uid)
+	var made := ChatStore.open(key, _game_title(uid), true, uid, IrcClient.game_channel(uid))
+	if not bool(made.get("ok", false)):
+		_status.text = str(made.get("error", ""))
+		return
+	_show(key)
+	IrcClient.join_game(uid)
+
+
+func _game_title(uid: String) -> String:
+	return Session.display_name(Session.game_title(uid), uid)
+
+
+func _show(key: String) -> void:
+	if not _pages.has(key):
+		_build(key)
+	if _pages.has(key):
+		_tabs.current_tab = _pages[key]["page"].get_index()
+	_sync_viewing()
 
 
 ## Local time as hh:mm. The server sends a UTC timestamp.
@@ -108,21 +153,145 @@ func _clock(unix_utc: int) -> String:
 	return Time.get_time_string_from_unix_time(unix_utc + bias * 60).substr(0, 5)
 
 
-func _on_joined(channel: String) -> void:
-	IrcClient.bind_joined_channel(_pages, channel)
+func _current_key() -> String:
+	if _tabs == null or _tabs.get_tab_count() == 0:
+		return ""
+	var page := _tabs.get_current_tab_control()
+	for key in _pages.keys():
+		if _pages[key]["page"] == page:
+			return str(key)
+	return ""
 
 
-func _ensure(key: String, title: String, game: bool) -> void:
+## The conversation being looked at counts as read; while the window is hidden nothing does.
+func _sync_viewing() -> void:
+	ChatStore.set_viewing(_current_key() if visible else "")
+	_refresh_titles()
+
+
+func _refresh_titles() -> void:
+	if _tabs == null:
+		return
+	_empty.visible = _pages.is_empty()
+	_tabs.visible = not _pages.is_empty()
+	for key in _pages.keys():
+		var conv := ChatStore.get_conv(str(key))
+		if conv.is_empty():
+			continue
+		var name := str(conv.get("title", key))
+		if bool(conv.get("game", false)):
+			var fresh := _game_title(str(conv.get("uid", "")))
+			if fresh != name:
+				ChatStore.set_title(str(key), fresh)
+				name = fresh
+		var unread := ChatStore.unread_of(str(key))
+		var index: int = _pages[key]["page"].get_index()
+		_tabs.set_tab_title(index, "%s (%d)" % [name, unread] if unread > 0 else name)
+
+
+func _on_tab_close(index: int) -> void:
+	var page := _tabs.get_child(index)
+	for key in _pages.keys():
+		if _pages[key]["page"] == page:
+			var conv := ChatStore.get_conv(str(key))
+			if bool(conv.get("game", false)):
+				IrcClient.part_game(str(conv.get("uid", "")))
+			ChatStore.close(str(key))
+			return
+
+
+func _on_opened(key: String) -> void:
+	if not _pages.has(key):
+		_build(key)
+
+
+func _on_closed(key: String) -> void:
+	if not _pages.has(key):
+		return
+	var page: Control = _pages[key]["page"]
+	_pages.erase(key)
+	if _tabs != null and page.get_parent() == _tabs:
+		_tabs.remove_child(page)
+	page.queue_free()
+	_sync_viewing()
+
+
+func _on_changed(key: String) -> void:
 	if _pages.has(key):
-		_tabs.current_tab = _pages[key]["index"]
+		_render(key)
+	_refresh_titles()
+
+
+func _on_line_added(key: String, entry: Dictionary) -> void:
+	if not _pages.has(key):
 		return
-	if not IrcClient.can_open_tab(_pages.size()):
+	var log: RichTextLabel = _pages[key]["log"]
+	log.append_text(_format(entry))
+	if str(entry.get("kind", "")) == "invite":
+		_sync_join(key)
+	_refresh_titles()
+
+
+func _format(entry: Dictionary) -> String:
+	var kind := str(entry.get("kind", "chat"))
+	var text := str(entry.get("text", ""))
+	if kind == "system":
+		return "%s %s\n" % [_clock(int(entry.get("at", 0))), text]
+	if kind == "invite":
+		return "%s %s\n" % [_clock(int(entry.get("at", 0))), text]
+	var suffix := ""
+	match str(entry.get("state", "sent")):
+		"sending":
+			suffix = " (waiting to send)"
+		"failed":
+			suffix = " (not sent)"
+	return "%s %s: %s%s\n" % [_clock(int(entry.get("at", 0))), str(entry.get("nick", "")), text, suffix]
+
+
+func _render(key: String) -> void:
+	var log: RichTextLabel = _pages[key]["log"]
+	log.clear()
+	for entry in ChatStore.get_conv(key).get("lines", []):
+		log.append_text(_format(entry))
+	_sync_join(key)
+
+
+## One Join button per game: a repeated invite replaces the old one and cannot pile them up.
+func _sync_join(key: String) -> void:
+	var page: VBoxContainer = _pages[key]["page"]
+	var log: RichTextLabel = _pages[key]["log"]
+	var last_uid := ""
+	for entry in ChatStore.get_conv(key).get("lines", []):
+		if str(entry.get("kind", "")) == "invite":
+			last_uid = str(entry.get("uid", ""))
+	for child in page.get_children():
+		if str(child.name).begins_with("Join_"):
+			page.remove_child(child)
+			child.queue_free()
+	if last_uid == "":
 		return
+	var title := Session.game_title(last_uid)
+	var join := Brand.button("Join %s" % IrcClient.play_invite_label(title), "PrimaryButton")
+	join.name = "Join_" + last_uid
+	join.pressed.connect(func () -> void:
+		Shell.show_play_card(last_uid)
+	)
+	page.add_child(join)
+	page.move_child(join, log.get_index() + 1)
+
+
+func _build(key: String) -> void:
+	var conv := ChatStore.get_conv(key)
+	if conv.is_empty() or _pages.has(key):
+		return
+	var game := bool(conv.get("game", false))
+	var title := str(conv.get("title", ""))
 	var page := VBoxContainer.new()
-	page.name = Session.display_name(Session.game_title(title), title) if game else title
+	page.name = title if title != "" else key
 	var log := RichTextLabel.new()
 	log.bbcode_enabled = false
 	log.scroll_following = true
+	log.selection_enabled = true
 	log.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	page.add_child(log)
 	var row := HBoxContainer.new()
@@ -131,20 +300,21 @@ func _ensure(key: String, title: String, game: bool) -> void:
 	input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	input.custom_minimum_size = Vector2(0, 40)
 	var send := Brand.button("Send", "PrimaryButton")
-	send.pressed.connect(func () -> void:
+	var submit := func () -> void:
 		var text := input.text
 		input.text = ""
 		if text.strip_edges().is_empty():
 			return
 		Confirm.ask("send", "Send this message?", text, func () -> void:
-			var where := title
-			if game:
-				where = str(_pages[key].get("channel", ""))
+			var where := str(ChatStore.get_conv(key).get("channel", "")) if game else title
 			if where.is_empty():
 				return
-			IrcClient.send_privmsg(where, text)
+			var result: Dictionary = IrcClient.send_message(where, text)
+			if not bool(result.get("ok", false)):
+				_status.text = str(result.get("error", "The message was not sent."))
 		)
-	)
+	send.pressed.connect(submit)
+	input.text_submitted.connect(func (_t: String) -> void: submit.call())
 	row.add_child(input)
 	row.add_child(send)
 	if not game:
@@ -173,56 +343,10 @@ func _ensure(key: String, title: String, game: bool) -> void:
 		row.add_child(invite)
 	page.add_child(row)
 	_tabs.add_child(page)
-	var index := page.get_index()
-	_pages[key] = {"index": index, "log": log, "title": title, "game": game}
-	_tabs.current_tab = index
+	_pages[key] = {"page": page, "log": log, "input": input}
+	_render(key)
 	if Session.ui_preview_active():
 		var line := Session.preview_chat_line()
 		if line != "":
 			log.append_text(line)
-
-
-func _on_line(channel: String, nick: String, text: String, at: int) -> void:
-	if text.begins_with("PLAY:"):
-		var uid: String = IrcClient.play_invite_uid(channel, text, Session.is_friend(nick))
-		if uid == "":
-			return
-		var friend_key := "friend:" + nick.strip_edges().to_lower()
-		if not _pages.has(friend_key):
-			open_friend(nick)
-		if _pages.has(friend_key):
-			var invite_log: RichTextLabel = _pages[friend_key]["log"]
-			var invite_when := _clock(at)
-			var title := Session.game_title(uid)
-			invite_log.append_text("%s %s\n" % [invite_when, IrcClient.play_invite_line(nick, title)])
-			var join := Brand.button("Join %s" % IrcClient.play_invite_label(title), "PrimaryButton")
-			join.pressed.connect(func () -> void:
-				Shell.show_play_card(uid)
-			)
-			var page: VBoxContainer = invite_log.get_parent()
-			if page != null:
-				# One Join button per game: a repeated invite replaces the old one and cannot pile them up.
-				var old := page.get_node_or_null("Join_" + uid)
-				if old != null:
-					page.remove_child(old)
-					old.queue_free()
-				join.name = "Join_" + uid
-				page.add_child(join)
-				page.move_child(join, invite_log.get_index() + 1)
-		return
-	var key := ""
-	if channel.begins_with("#"):
-		for existing in _pages.keys():
-			if str(existing).begins_with("game:") and str(_pages[existing].get("channel", "")) == channel:
-				key = existing
-		if key.is_empty():
-			return
-	else:
-		var who := channel if channel != IrcClient.nick else nick
-		key = "friend:" + who.to_lower()
-		if not _pages.has(key):
-			open_friend(who)
-	if _pages.has(key):
-		var log: RichTextLabel = _pages[key]["log"]
-		var when := _clock(at)
-		log.append_text("%s %s: %s\n" % [when, nick, text])
+	_refresh_titles()

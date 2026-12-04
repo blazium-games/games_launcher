@@ -16,6 +16,8 @@ var login_url: String = ""
 var login_code: String = ""
 var login_verification_url: String = ""
 var login_expires_in: int = 0
+## A step the person must finish on the website (new terms, account setup) before the sign-in completes.
+var login_notice: String = ""
 var login_state: int = 0
 ## True when the launcher handed the sign-in link to the system browser. False means the person
 ## has to open the link themselves, so the page shows it in full.
@@ -98,6 +100,7 @@ func start_login(open_browser: bool = true) -> void:
 	login_code = ""
 	login_verification_url = ""
 	login_expires_in = 0
+	login_notice = ""
 	browser_opened = false
 	var host := _host()
 	if host == null or not host.has_method("start_login"):
@@ -117,6 +120,7 @@ func cancel_login() -> void:
 	login_code = ""
 	login_verification_url = ""
 	login_expires_in = 0
+	login_notice = ""
 	browser_opened = false
 	login_state = 0
 	login_state_changed.emit(0, "")
@@ -132,6 +136,7 @@ func _read_login_info() -> Dictionary:
 	login_code = str(info.get("code", ""))
 	login_verification_url = str(info.get("verification_url", ""))
 	login_expires_in = int(info.get("expires_in", 0))
+	login_notice = str(info.get("notice", ""))
 	return info
 
 
@@ -146,7 +151,7 @@ func _on_login_url(url: String) -> void:
 
 func _on_login_state(state: int, error: String) -> void:
 	login_state = state
-	if state == 3 and login_url.is_empty():
+	if state == 3:
 		_read_login_info()
 	if state == 4:
 		login_error = ""
@@ -154,6 +159,7 @@ func _on_login_state(state: int, error: String) -> void:
 		login_code = ""
 		login_verification_url = ""
 		login_expires_in = 0
+		login_notice = ""
 		browser_opened = false
 		_relogin_noted = false
 		_friends_loaded = false
@@ -544,7 +550,7 @@ func login_heading() -> String:
 
 ## What the sign-in page says for one moment of a sign-in. The page draws this and nothing else, so
 ## every state has words, and a link the person can use even when no browser opened.
-func login_view(state: int, url: String, code: String, verification_url: String, expires_in: int, opened: bool, error: String) -> Dictionary:
+func login_view(state: int, url: String, code: String, verification_url: String, expires_in: int, opened: bool, error: String, notice: String = "") -> Dictionary:
 	var view := {"heading": login_heading(), "lines": [], "link": "", "code": "", "verification_url": "", "button": "Sign in", "cancel": false}
 	var text := error.strip_edges()
 	if text != "":
@@ -569,6 +575,8 @@ func login_view(state: int, url: String, code: String, verification_url: String,
 			view["lines"].append("Or go to %s and enter the code %s" % [verification_url, code])
 		else:
 			view["lines"].append("Or enter the code %s on the Blazium sign-in page" % code)
+	if notice.strip_edges() != "":
+		view["lines"].append(notice.strip_edges())
 	if expires_in > 0:
 		view["lines"].append("This link works for about %d minutes." % maxi(1, int(ceil(float(expires_in) / 60.0))))
 	view["button"] = "Get a new link"
@@ -577,7 +585,7 @@ func login_view(state: int, url: String, code: String, verification_url: String,
 
 
 func current_login_view() -> Dictionary:
-	return login_view(login_state, login_url, login_code, login_verification_url, login_expires_in, browser_opened, login_error)
+	return login_view(login_state, login_url, login_code, login_verification_url, login_expires_in, browser_opened, login_error, login_notice)
 
 
 ## The kept session is only a promise until the service accepts it. One cheap call checks it; a
@@ -603,6 +611,7 @@ func sign_out() -> void:
 	login_code = ""
 	login_verification_url = ""
 	login_expires_in = 0
+	login_notice = ""
 	browser_opened = false
 	login_state = 0
 	_relogin_noted = false
@@ -630,7 +639,7 @@ func status() -> Dictionary:
 		"stored_by_os": bool(info.get("stored_by_os", false)),
 	}
 	if not signed_in and login_url != "":
-		out["login"] = {"url": login_url, "code": login_code, "verification_url": login_verification_url, "expires_in": login_expires_in, "browser_opened": browser_opened}
+		out["login"] = {"url": login_url, "code": login_code, "verification_url": login_verification_url, "expires_in": login_expires_in, "browser_opened": browser_opened, "notice": login_notice}
 	return out
 
 

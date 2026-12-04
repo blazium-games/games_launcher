@@ -243,6 +243,7 @@ def _assert_withheld(result: dict) -> None:
     )
 
 
+@unittest.skipUnless(hasattr(os, "geteuid"), "needs a POSIX system with sudo to run as the nobody account")
 class ForeignListenerTests(unittest.TestCase):
     godot: Path
     port: int

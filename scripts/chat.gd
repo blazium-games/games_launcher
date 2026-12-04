@@ -78,6 +78,12 @@ func open_game(game_uid: String) -> void:
 	IrcClient.join_game(game_uid)
 
 
+## Local time as hh:mm. The server sends a UTC timestamp.
+func _clock(unix_utc: int) -> String:
+	var bias := int(Time.get_time_zone_from_system().get("bias", 0))
+	return Time.get_time_string_from_unix_time(unix_utc + bias * 60).substr(0, 5)
+
+
 func _on_joined(channel: String) -> void:
 	IrcClient.bind_joined_channel(_pages, channel)
 
@@ -162,7 +168,7 @@ func _on_line(channel: String, nick: String, text: String, at: int) -> void:
 			open_friend(nick)
 		if _pages.has(friend_key):
 			var invite_log: RichTextLabel = _pages[friend_key]["log"]
-			var invite_when := Time.get_datetime_string_from_unix_time(at, true)
+			var invite_when := _clock(at)
 			var title := Session.game_title(uid)
 			invite_log.append_text("%s %s\n" % [invite_when, IrcClient.play_invite_line(nick, title)])
 			var join := Brand.button("Join %s" % IrcClient.play_invite_label(title), "PrimaryButton")
@@ -187,5 +193,5 @@ func _on_line(channel: String, nick: String, text: String, at: int) -> void:
 			open_friend(who)
 	if _pages.has(key):
 		var log: RichTextLabel = _pages[key]["log"]
-		var when := Time.get_datetime_string_from_unix_time(at, true)
+		var when := _clock(at)
 		log.append_text("%s %s: %s\n" % [when, nick, text])

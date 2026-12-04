@@ -226,7 +226,7 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			var message := str(args.get("text", ""))
 			return Confirm.ask("send", "Send this message?", "To %s: %s" % [shown, message], func ():
 				var sent := IrcClient.send_privmsg(channel, message)
-				_outcome("send", {"ok": sent, "error": "Not connected to chat. The message was not sent."}, "Message sent to %s" % shown)
+				_outcome("send", {"ok": true} if sent else {"ok": false, "error": "Not connected to chat. The message was not sent."}, "Message sent to %s" % shown)
 			)
 		"invite":
 			return Confirm.ask("invite", "Invite this friend?", str(args.get("username", "")), func ():

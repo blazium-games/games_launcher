@@ -44,9 +44,15 @@ var _top_up_min: int = TOP_UP_MIN_CENTS
 var _top_up_max: int = TOP_UP_CAP_CENTS
 var _fee_bps: int = CARD_FEE_BPS
 var _fee_fixed: int = CARD_FEE_FIXED_CENTS
+var ui_preview: bool = false
+var preview_signed_in: bool = false
+var preview_library_mode: String = "full"
+var _preview: Object = null
 
 
 func _ready() -> void:
+	if OS.get_cmdline_user_args().has("--ui-preview"):
+		enable_ui_preview()
 	var host := _host()
 	if host == null:
 		return
@@ -86,6 +92,8 @@ func ok(result: Dictionary) -> bool:
 
 
 func is_authenticated() -> bool:
+	if ui_preview:
+		return preview_signed_in
 	var host := _host()
 	if host == null or not host.has_method("is_authenticated"):
 		return false
@@ -103,6 +111,10 @@ func start_login(open_browser: bool = true) -> void:
 	login_expires_in = 0
 	login_notice = ""
 	browser_opened = false
+	if ui_preview:
+		login_url = "https://blazium.games/login"
+		login_url_ready.emit(login_url)
+		return
 	var host := _host()
 	if host == null or not host.has_method("start_login"):
 		login_error = "The Blazium host is not available. Reinstall the launcher."
@@ -194,6 +206,8 @@ func call_host(method: String, args: Array = []) -> Dictionary:
 
 
 func library() -> Dictionary:
+	if ui_preview:
+		return _apply_preview_library()
 	if _library_fresh:
 		return _library
 	var live := payload(call_host("get_library"))
@@ -274,6 +288,8 @@ func library_cache_path() -> String:
 
 
 func files(game_uid: String) -> Dictionary:
+	if ui_preview and _preview != null:
+		return _preview.files(game_uid)
 	return payload(call_host("list_game_files", [game_uid]))
 
 
@@ -282,10 +298,15 @@ func download(file_uid: String) -> Dictionary:
 
 
 func wallet() -> Dictionary:
+	if ui_preview and _preview != null:
+		return _preview.wallet()
 	return payload(call_host("get_wallet"))
 
 
 func quote(game_uid: String, kind: String, amount_cents: int) -> Dictionary:
+	if ui_preview and _preview != null:
+		var cents := amount_cents if amount_cents > 0 else int(_preview.price(game_uid))
+		return {"price_cents": cents, "total_cents": cents}
 	return payload(call_host("quote_purchase", [game_uid, kind, amount_cents]))
 
 
@@ -300,6 +321,8 @@ func create_top_up(amount_cents: int) -> Dictionary:
 
 
 func top_up(uid: String) -> Dictionary:
+	if ui_preview:
+		return {"status": "pending", "top_up_uid": uid}
 	return payload(call_host("get_top_up", [uid]))
 
 
@@ -318,6 +341,10 @@ func report_bug(game_uid: String, message: String) -> Dictionary:
 
 
 func friends() -> Dictionary:
+	if ui_preview and _preview != null:
+		var body: Dictionary = _preview.friends()
+		_note_friends(body)
+		return body
 	var body := payload(call_host("list_friends"))
 	_note_friends(body)
 	return body
@@ -340,11 +367,15 @@ func irc_session() -> Dictionary:
 
 
 func shelf(kind: String) -> Dictionary:
+	if ui_preview and _preview != null:
+		return _preview.shelf(kind)
 	var os_name := "windows" if OS.get_name() == "Windows" else "linux"
 	return payload(call_host("get_shelf", [kind, os_name, 24]))
 
 
 func search_games(query: String) -> Dictionary:
+	if ui_preview and _preview != null:
+		return {"games": _preview.search(query)}
 	return payload(call_host("get_public_games", [query, "game", 1, 24]))
 
 
@@ -381,10 +412,14 @@ func listing(game_uid: String) -> Dictionary:
 
 
 func overview(game_uid: String) -> Dictionary:
+	if ui_preview and _preview != null:
+		return _preview.overview(game_uid)
 	return payload(call_host("get_game_overview", [owner_name(game_uid), game_uid]))
 
 
 func changelog(game_uid: String) -> Dictionary:
+	if ui_preview and _preview != null:
+		return _preview.changelog(game_uid)
 	return payload(call_host("get_game_changelog", [owner_name(game_uid), game_uid]))
 
 
@@ -542,6 +577,8 @@ func _rows(body: Dictionary, keys: Array) -> Array:
 
 
 func public_user(username: String) -> Dictionary:
+	if ui_preview and _preview != null:
+		return _preview.public_user(username)
 	return payload(call_host("get_public_user", [username]))
 
 
@@ -755,6 +792,8 @@ func top_up_max_cents() -> int:
 
 
 func load_payment_options() -> void:
+	if ui_preview:
+		return
 	var body := payload(call_host("get_payment_options"))
 	if not ok(body):
 		return
@@ -860,6 +899,84 @@ func friend_action_status(result: Dictionary, accept: bool) -> String:
 	if ok(result):
 		return "Accepted" if accept else "Declined"
 	return error_text(result)
+
+
+func enable_ui_preview() -> void:
+	if _preview == null:
+		var loaded = load("res://scripts/ui_preview_data.gd")
+		if loaded == null:
+			return
+		_preview = loaded.new()
+	ui_preview = true
+	preview_signed_in = true
+	preview_library_mode = "full"
+	profile = _preview.profile()
+
+
+func ui_preview_active() -> bool:
+	return ui_preview
+
+
+func preview_banner() -> String:
+	if not ui_preview or _preview == null:
+		return ""
+	return str(_preview.banner())
+
+
+func preview_chat_line() -> String:
+	if not ui_preview or _preview == null:
+		return ""
+	return str(_preview.chat_line())
+
+
+func preview_id(key: String) -> String:
+	if not ui_preview or _preview == null:
+		return ""
+	return str(_preview.id(key))
+
+
+func preview_title(key: String) -> String:
+	if not ui_preview or _preview == null:
+		return ""
+	return str(_preview.title(key))
+
+
+func preview_installed_build() -> String:
+	if not ui_preview or _preview == null:
+		return ""
+	return str(_preview.installed_build())
+
+
+func preview_uninstall_detail() -> String:
+	if not ui_preview or _preview == null:
+		return ""
+	return str(_preview.uninstall_detail())
+
+
+func use_preview_profile() -> void:
+	if not ui_preview or _preview == null:
+		return
+	profile = _preview.profile()
+
+
+func _apply_preview_library() -> Dictionary:
+	if _preview == null:
+		return {}
+	var body: Dictionary = _preview.library(preview_library_mode)
+	if preview_library_mode == "error":
+		_library_fresh = false
+		_library_live = false
+		_library = {}
+		return body
+	_library = body
+	_library_fresh = true
+	_library_live = preview_library_mode != "offline"
+	if preview_library_mode == "offline":
+		_library_saved_at = int(Time.get_unix_time_from_system()) - 3600
+	else:
+		_library_saved_at = 0
+	_index_owners(_library)
+	return _library
 
 
 func _note_friends(body: Dictionary) -> void:

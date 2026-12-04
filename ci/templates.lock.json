@@ -1,9 +1,9 @@
 {
-  "tag": "templates-2026-12-04c",
+  "tag": "templates-2026-12-04e",
   "sha256": {
-    "blazium.linuxbsd.editor.x86_64": "58bd8e8236aae36777103cc5d3124f4bf42a80bb905f2a71762815478b64e2c9",
-    "blazium.linuxbsd.template_release.x86_64.blazium": "b7a7c9b3eb574534bedc135ec77d4b6ce9f34cd0e2f0c612413e4fe27999c7b8",
-    "blazium.windows.editor.x86_64.exe": "62e826403d2d6d2b3414c86f1615e0b8e255f53d959361e044ac306aa86a8e55",
-    "blazium.windows.template_release.x86_64.blazium.exe": "6c433d5cecd2acb5a11d317f66aa74dfee48f81eaa086a0ac9a57e1895f5116d"
+    "blazium.linuxbsd.editor.x86_64": "4e928c2da2c166dfe85e18568003d3c2f1aca0cbbe21ecf0fd06bbe63fb1a8c9",
+    "blazium.linuxbsd.template_release.x86_64.blazium": "9b60be262c4e1d5d98f8d5a64874521f8767c0942c592271e67730272da14f33",
+    "blazium.windows.editor.x86_64.exe": "d28a0a0092be941aeff467c75d33e75cd78494cb28e749f1274ac2e5b1a73ef4",
+    "blazium.windows.template_release.x86_64.blazium.exe": "5f1950c038bee22264f88075ad663dcd8f1a064aca4b5459a7bc9a026317a4e3"
   }
 }

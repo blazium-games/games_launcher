@@ -45,9 +45,9 @@ func _ready() -> void:
 		var username := name.text.strip_edges().to_lower()
 		if username.is_empty():
 			return
-		Confirm.ask("friend", "Send friend request?", username, func () -> void:
+		Confirm.ask("friend", "Send friend request?", "Send a friend request to %s" % username, func () -> void:
 			var result := Session.send_friend_request(username)
-			_status.text = "Request sent" if Session.ok(result) else _err(result)
+			_status.text = "Friend request sent to %s" % username if Session.ok(result) else Session.error_text(result)
 			refresh()
 		)
 	)

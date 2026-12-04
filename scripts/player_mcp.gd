@@ -100,6 +100,18 @@ func refusal(args: Dictionary, name: String) -> Dictionary:
 	return {}
 
 
+## What the last confirmed action did. A confirm answers later, so the result is kept for `session`
+## and shown in the launcher window.
+var last_action: Dictionary = {}
+
+
+func _outcome(id: String, result: Dictionary, done: String) -> void:
+	var okay := Session.ok(result)
+	var text := done if okay else Session.error_text(result)
+	last_action = {"id": id, "ok": okay, "message": text}
+	Shell.show_flash(text)
+
+
 func _run(args: Dictionary, name: String) -> Dictionary:
 	var refused := refusal(args, name)
 	if not refused.is_empty():
@@ -108,7 +120,7 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 		"sign_in":
 			return _sign_in(bool(args.get("open_browser", true)))
 		"session":
-			return {"ok": true, "session": Session.status()}
+			return {"ok": true, "session": Session.status(), "last_action": last_action}
 		"sign_out":
 			Session.sign_out()
 			return {"ok": true, "session": Session.status()}
@@ -165,6 +177,7 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 				var result := Session.purchase(game_uid, kind, price, total, Session.purchase_key(game_uid, kind, total))
 				if Session.ok(result):
 					Session.clear_purchase_key(game_uid, kind, total)
+				_outcome("purchase", result, "Bought %s" % title)
 			)
 		"top_up_link":
 			Session.load_payment_options()
@@ -180,7 +193,7 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			)
 		"redeem":
 			return Confirm.ask("redeem", "Redeem this key?", str(args.get("code", "")), func ():
-				Session.redeem(str(args.get("code", "")))
+				_outcome("redeem", Session.redeem(str(args.get("code", ""))), "Key redeemed. The game is in your library.")
 			)
 		"review":
 			return Session.write_review(str(args.get("game_uid", "")), bool(args.get("enjoyed", false)), int(args.get("quality", 0)), bool(args.get("with_friends", false)), str(args.get("text", "")))
@@ -191,8 +204,9 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 		"friends_playing":
 			return Session.friends_playing()
 		"friend_request":
-			return Confirm.ask("friend", "Send friend request?", str(args.get("username", "")), func ():
-				Session.send_friend_request(str(args.get("username", "")))
+			var who := str(args.get("username", "")).strip_edges().to_lower()
+			return Confirm.ask("friend", "Send friend request?", "Send a friend request to %s" % who, func ():
+				_outcome("friend", Session.send_friend_request(who), "Friend request sent to %s" % who)
 			)
 		"open_friends":
 			Shell.open_friends()

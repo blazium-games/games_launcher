@@ -2,6 +2,7 @@ extends Node
 ## Player windows. Links and tools call these methods; none of them spend money or send chat on their own.
 
 signal navigate(page: String, extra: Dictionary)
+signal flash(text: String)
 
 var notice: String = ""
 var pending_page: String = ""
@@ -28,6 +29,11 @@ func chat_window() -> Node:
 func show_notice(text: String) -> void:
 	notice = text
 	_go("notice", {"text": text})
+
+
+## A short message above the page that is open. The page stays; the message clears on the next page.
+func show_flash(text: String) -> void:
+	flash.emit(text)
 
 
 func show_login() -> void:

@@ -92,6 +92,7 @@ func _ready() -> void:
 	_poll.timeout.connect(_tick_top_up)
 	add_child(_poll)
 	Shell.navigate.connect(_show)
+	Shell.flash.connect(_note)
 	Session.login_url_ready.connect(_on_login_url)
 	Session.login_state_changed.connect(_on_login_state)
 	Session.signed_out.connect(_on_signed_out)

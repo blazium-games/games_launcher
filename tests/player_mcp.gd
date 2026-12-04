@@ -81,5 +81,9 @@ func _run() -> void:
 	if _failed:
 		quit(1)
 		return
+	mcp._outcome("friend", {"ok": false, "error": {"message": "A declined request can be sent again tomorrow"}}, "sent")
+	check(not bool(mcp.last_action.get("ok", true)) and str(mcp.last_action.get("message", "")) == "A declined request can be sent again tomorrow", "a refused confirmed action is kept in words for session")
+	mcp._outcome("friend", {"ok": true}, "Friend request sent to puck")
+	check(bool(mcp.last_action.get("ok", false)) and str(mcp.last_action.get("message", "")) == "Friend request sent to puck", "a confirmed action that worked is kept for session")
 	print("player mcp ok")
 	quit(0)

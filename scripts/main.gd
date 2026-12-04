@@ -678,6 +678,8 @@ func _profile() -> void:
 	if rows.get_child_count() > 0:
 		card.add_child(rows)
 		_body.add_child(card)
+	if LauncherUpdates:
+		_body.add_child(_cli_panel())
 	_action("Check for updates", func () -> void:
 		if LauncherUpdates:
 			LauncherUpdates.check_and_prompt(true)
@@ -687,6 +689,65 @@ func _profile() -> void:
 	)
 	sign_out.name = "SignOutButton"
 	_body.add_child(sign_out)
+
+
+## Command line tools: what blazium-cli is on this computer and the buttons that install, repair or update it.
+## Install and PATH changes wait for confirm. It never needs an administrator: the copy lives in the person's own folder.
+func _cli_panel() -> Control:
+	var card := Brand.panel()
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 8)
+	card.add_child(column)
+	column.add_child(Brand.label("Command line tools", "Section"))
+	var facts := VBoxContainer.new()
+	facts.add_theme_constant_override("separation", 4)
+	column.add_child(facts)
+	var note := Brand.label("", "Muted")
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(note)
+	var buttons := HFlowContainer.new()
+	buttons.add_theme_constant_override("h_separation", 8)
+	buttons.add_theme_constant_override("v_separation", 8)
+	column.add_child(buttons)
+	var refresh := func () -> void:
+		for child in facts.get_children():
+			facts.remove_child(child)
+			child.queue_free()
+		for text in LauncherUpdates.cli_lines(LauncherUpdates.cli_status()):
+			var fact := Brand.label(text, "Body")
+			fact.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			facts.add_child(fact)
+	refresh.call()
+	var install := _press("Install or repair", "Button", func () -> void:
+		var target := LauncherUpdates.cli_target()
+		Confirm.ask("cli_install", "Install blazium-cli?", "Put blazium-cli in %s, checked against its SHA-256. No administrator is needed." % target, func () -> void:
+			note.text = "Installing blazium-cli…"
+			var result: Dictionary = await LauncherUpdates.install_cli()
+			note.text = "blazium-cli %s installed." % str(result.get("version", "")) if bool(result.get("ok", false)) else str(result.get("error", "Install failed"))
+			refresh.call()
+		)
+	)
+	install.name = "CliInstallButton"
+	buttons.add_child(install)
+	var update := _press("Update", "Button", func () -> void:
+		note.text = "Checking for a newer blazium-cli…"
+		var result: Dictionary = await LauncherUpdates.update_cli()
+		note.text = str(result.get("message", "blazium-cli is ready.")) if bool(result.get("ok", false)) else str(result.get("error", "Update failed"))
+		refresh.call()
+	)
+	update.name = "CliUpdateButton"
+	buttons.add_child(update)
+	var path_button := _press("Add to PATH", "Button", func () -> void:
+		var target := LauncherUpdates.cli_target()
+		Confirm.ask("cli_path", "Add blazium-cli to your PATH?", "Add %s to your own PATH so a terminal finds blazium-cli by name. Other users are not changed." % target.get_base_dir(), func () -> void:
+			var result := LauncherUpdates.add_cli_to_path()
+			note.text = str(result.get("message", "")) if bool(result.get("ok", false)) else str(result.get("error", "Could not change your PATH."))
+			refresh.call()
+		)
+	)
+	path_button.name = "CliPathButton"
+	buttons.add_child(path_button)
+	return card
 
 
 func _search(query: String) -> void:

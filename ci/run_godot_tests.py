@@ -42,6 +42,7 @@ SCRIPTS = [
     "res://tests/store_media.gd",
     "res://tests/player_mcp.gd",
     "res://tests/chat_persistence.gd",
+    "res://tests/cli_tools.gd",
 ]
 
 

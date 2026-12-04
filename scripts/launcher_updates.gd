@@ -3,6 +3,10 @@ extends Node
 ## A launcher update skips separate CLI and crash reporter prompts, because the installer ships both.
 
 signal status_changed(message: String)
+## The blazium-cli install, repair or update finished, or the panel should read the state again.
+signal cli_changed
+
+const CliTools := preload("res://scripts/cli_tools.gd")
 
 const PRODUCT_ORDER := ["launcher", "cli", "crash_reporter"]
 const PRODUCT_LABELS := {
@@ -29,6 +33,7 @@ var _exec_mutex := Mutex.new()
 var _exec_done: bool = false
 var _exec_code: int = 1
 var _exec_text: String = ""
+var _cli_busy: bool = false
 
 
 func get_last_summary() -> String:
@@ -324,7 +329,12 @@ func resolve_cli() -> String:
 	var found := resolve_cli_in(install_dir(), OS.get_name())
 	if found != "" and found.get_base_dir() != install_dir() and not _cli_answers(found):
 		# A copy outside the launcher's own folder is used only when it says what it is.
-		return ""
+		found = ""
+	if found == "":
+		# The copy that Command line tools put in the person's own folder, when it answers.
+		var mine := cli_target()
+		if mine != "" and FileAccess.file_exists(mine) and _cli_answers(mine):
+			return mine
 	return found
 
 
@@ -568,3 +578,215 @@ func _process(_delta: float) -> void:
 		return
 	_quit_when_idle = false
 	get_tree().quit()
+
+## --- Command line tools -------------------------------------------------------------------------------
+
+func cli_busy() -> bool:
+	return _cli_busy
+
+
+## Where Install puts blazium-cli for this person. No administrator is needed.
+func cli_target() -> String:
+	var os_name := OS.get_name()
+	var dir := CliTools.user_dir(os_name, OS.get_environment("LOCALAPPDATA"), OS.get_environment("HOME"))
+	return "" if dir.is_empty() else dir.path_join(CliTools.exe_name(os_name))
+
+
+func _cli_version(path: String) -> String:
+	var output: Array = []
+	var code := OS.execute(path, PackedStringArray(["--version"]), output, true, false)
+	if code != 0 or output.is_empty():
+		return ""
+	return CliTools.parse_version(str(output[0]))
+
+
+## True when a folder on PATH holds blazium-cli, so a terminal finds it by name.
+func cli_on_path() -> bool:
+	var os_name := OS.get_name()
+	var sep := ";" if os_name == "Windows" else ":"
+	var exe := CliTools.exe_name(os_name)
+	for dir in OS.get_environment("PATH").split(sep, false):
+		if FileAccess.file_exists(str(dir).path_join(exe)):
+			return true
+	return false
+
+
+## Everything the panel and the `cli_status` tool say about blazium-cli. Reads only; it changes nothing.
+func cli_status() -> Dictionary:
+	var os_name := OS.get_name()
+	var exe := CliTools.exe_name(os_name)
+	var found := resolve_cli()
+	var bundled := install_dir().path_join(exe)
+	var target := cli_target()
+	var mine := target != "" and FileAccess.file_exists(target)
+	var user_dir := target.get_base_dir() if target != "" else ""
+	var user_on_path := CliTools.on_path(user_dir, OS.get_environment("PATH"), os_name)
+	var version := _cli_version(found) if found != "" else ""
+	var user_version := _cli_version(target) if mine else ""
+	var state := "missing"
+	if found != "" and version != "":
+		state = "ready"
+	elif found != "":
+		state = "broken"
+	elif mine:
+		state = "user_copy_only"
+	return {
+		"state": state,
+		"path": found,
+		"version": version,
+		"bundled": FileAccess.file_exists(bundled),
+		"user_path": target if mine else "",
+		"user_version": user_version,
+		"user_dir": user_dir,
+		"on_path": cli_on_path(),
+		"user_dir_on_path": user_on_path,
+		"last_update": _last_summary,
+		"busy": _cli_busy,
+	}
+
+
+## One line each for the panel.
+func cli_lines(status: Dictionary) -> PackedStringArray:
+	var lines := PackedStringArray()
+	match str(status.get("state", "")):
+		"ready":
+			lines.append("blazium-cli %s is installed at %s" % [status.get("version", ""), status.get("path", "")])
+		"broken":
+			lines.append("blazium-cli was found at %s but did not answer. Choose Repair." % status.get("path", ""))
+		"user_copy_only":
+			lines.append("blazium-cli %s is installed for you at %s" % [status.get("user_version", ""), status.get("user_path", "")])
+		_:
+			lines.append("blazium-cli is not installed. Choose Install.")
+	if str(status.get("user_path", "")) != "" and str(status.get("state", "")) != "user_copy_only":
+		lines.append("Your own copy: %s (%s)" % [status.get("user_path", ""), status.get("user_version", "")])
+	if bool(status.get("on_path", false)):
+		lines.append("A terminal finds it by name.")
+	else:
+		lines.append("A terminal does not find it by name yet. Choose Add to PATH.")
+	return lines
+
+
+## Installs or repairs blazium-cli for this person: the copy that came with the launcher when there is one,
+## otherwise a download from the CDN, then GitHub, checked against the catalog's SHA-256 either way.
+func install_cli() -> Dictionary:
+	if _cli_busy:
+		return {"ok": false, "error": "Another command line tools job is running."}
+	var os_name := OS.get_name()
+	var target := cli_target()
+	if target == "":
+		return {"ok": false, "error": "Could not work out where to install blazium-cli."}
+	_cli_busy = true
+	cli_changed.emit()
+	var bundled := install_dir().path_join(CliTools.exe_name(os_name))
+	var result: Dictionary
+	if FileAccess.file_exists(bundled):
+		result = CliTools.install_copy(bundled, target, os_name)
+		if bool(result.get("ok", false)):
+			result["source"] = "bundled"
+	else:
+		result = await _download_cli(target, os_name)
+	if bool(result.get("ok", false)):
+		var version := _cli_version(target)
+		if version == "":
+			result = {"ok": false, "error": "blazium-cli was copied but did not answer. Try Repair again."}
+		else:
+			result["version"] = version
+	_cli_busy = false
+	_last_summary = ("blazium-cli %s installed at %s" % [result.get("version", ""), target]) if bool(result.get("ok", false)) else str(result.get("error", "Install failed"))
+	status_changed.emit(_last_summary)
+	cli_changed.emit()
+	return result
+
+
+func _download_cli(target: String, os_name: String) -> Dictionary:
+	var platform := CliTools.platform_name(os_name)
+	var arch := CliTools.arch_name(Engine.get_architecture_name())
+	var listing := await _http(CliTools.CATALOG_URL)
+	var catalog: Variant = JSON.parse_string(str(listing.get("text", ""))) if bool(listing.get("ok", false)) else null
+	if not (catalog is Dictionary):
+		return {"ok": false, "error": "Could not read the blazium-cli catalog. Check your connection and try again."}
+	var asset := CliTools.asset_for(catalog, platform, arch)
+	if asset.is_empty():
+		return {"ok": false, "error": "The catalog has no checked download of blazium-cli for this system."}
+	DirAccess.make_dir_recursive_absolute(target.get_base_dir())
+	var part := target + ".part"
+	var last := "No download source answered."
+	for url in CliTools.sources(asset):
+		if FileAccess.file_exists(part):
+			DirAccess.remove_absolute(part)
+		var got := await _http(url, part)
+		if not bool(got.get("ok", false)):
+			last = "Could not download from %s (HTTP %d)." % [url.get_slice("/", 2), int(got.get("code", 0))]
+			continue
+		var problem := CliTools.check_file(part, str(asset["sha256"]), int(asset["size"]))
+		if problem != "":
+			last = problem
+			DirAccess.remove_absolute(part)
+			continue
+		var placed := CliTools.promote(part, target, os_name)
+		if bool(placed.get("ok", false)):
+			placed["source"] = url.get_slice("/", 2)
+			placed["version"] = str(asset["version"])
+		return placed
+	if FileAccess.file_exists(part):
+		DirAccess.remove_absolute(part)
+	return {"ok": false, "error": last}
+
+
+func _http(url: String, file: String = "") -> Dictionary:
+	var http := HTTPRequest.new()
+	http.timeout = 180.0
+	if file != "":
+		http.download_file = file
+	add_child(http)
+	if http.request(url) != OK:
+		http.queue_free()
+		return {"ok": false, "code": 0}
+	var done: Array = await http.request_completed
+	http.queue_free()
+	var okay := int(done[0]) == HTTPRequest.RESULT_SUCCESS and int(done[1]) == 200
+	return {"ok": okay, "code": int(done[1]), "text": (done[3] as PackedByteArray).get_string_from_utf8() if file == "" else ""}
+
+
+## Updates blazium-cli with its own `update apply`, which checks the SHA-256 and uses the CDN with GitHub as the
+## fallback. When the tool is missing or too old to do that, a repair brings it back instead.
+func update_cli() -> Dictionary:
+	if _cli_busy:
+		return {"ok": false, "error": "Another command line tools job is running."}
+	if resolve_cli() == "":
+		return await install_cli()
+	_cli_busy = true
+	cli_changed.emit()
+	var checked: Variant = await _run(PackedStringArray(["update", "check", "--product", "cli", "--install-root", install_dir()]))
+	var result := {"ok": false, "error": friendly_update_error(_last_error)}
+	if checked != null:
+		var item: Variant = _find_product_status((checked as Dictionary).get("products", []), "cli")
+		if item == null:
+			result = {"ok": true, "message": "blazium-cli is up to date.", "updated": false}
+		else:
+			var applied: Variant = await _run(PackedStringArray(["update", "apply", "--product", "cli"]))
+			if applied != null:
+				result = {"ok": true, "message": "blazium-cli updated to %s." % str(item.get("latest_version", "")), "updated": true}
+			else:
+				result = {"ok": false, "error": friendly_update_error(_last_error)}
+	_cli_busy = false
+	_last_summary = str(result.get("message", result.get("error", "")))
+	status_changed.emit(_last_summary)
+	cli_changed.emit()
+	return result
+
+
+## Adds this person's blazium-cli folder to their own PATH. Windows only; elsewhere it says what to add.
+func add_cli_to_path() -> Dictionary:
+	var target := cli_target()
+	var dir := target.get_base_dir() if target != "" else ""
+	if dir.is_empty() or not FileAccess.file_exists(target):
+		return {"ok": false, "error": "Install blazium-cli first."}
+	if OS.get_name() != "Windows":
+		return {"ok": false, "error": "Add this line to your shell profile: export PATH=\"%s:$PATH\"" % dir}
+	var output: Array = []
+	var code := OS.execute("powershell.exe", PackedStringArray(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", CliTools.add_path_script(dir)]), output, true, false)
+	if code != 0:
+		return {"ok": false, "error": "Windows did not accept the change to your PATH."}
+	cli_changed.emit()
+	return {"ok": true, "message": "Added %s to your PATH. Open a new terminal to use it." % dir.replace("/", "\\")}

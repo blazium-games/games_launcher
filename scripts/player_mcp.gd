@@ -27,10 +27,11 @@ const TOOLS := [
 	["send_message", "Send a chat message after confirm. target is a friend username or a game uid (that game's chat)", {"target": "string", "text": "string"}],
 	["invite", "Invite a friend to a game after confirm", {"username": "string", "game_uid": "string"}],
 	["join_channel", "Join a game channel", {"game_uid": "string"}],
+	["cli_status", "Where blazium-cli is on this computer, its version, whether a terminal finds it by name, and whether the launcher has its own copy to install. Reads only", {}],
 ]
 
 ## Every tool except these needs a signed-in account. They answer before anything is shown to the person.
-const PUBLIC_TOOLS := ["sign_in", "session", "sign_out", "search", "open_listing", "game_status", "uninstall"]
+const PUBLIC_TOOLS := ["sign_in", "session", "sign_out", "search", "open_listing", "game_status", "uninstall", "cli_status"]
 const SIGN_IN_FIRST := "Not signed in. Call sign_in first, then try again."
 ## Arguments a tool cannot run without. A missing one is refused by name instead of reaching the service.
 const REQUIRED := {
@@ -250,6 +251,8 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 				var invited := IrcClient.send_invite(friend, invite_uid)
 				_outcome("invite", {"ok": true} if invited else {"ok": false, "error": "The invite was not sent. Check that chat is connected."}, "Invite sent to %s" % friend)
 			)
+		"cli_status":
+			return {"ok": true, "cli": LauncherUpdates.cli_status()}
 		"join_channel":
 			IrcClient.join_game(str(args.get("game_uid", "")))
 			Shell.open_chat_game(str(args.get("game_uid", "")))

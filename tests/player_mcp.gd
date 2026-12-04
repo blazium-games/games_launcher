@@ -22,7 +22,7 @@ func _run() -> void:
 		"sign_in", "session", "sign_out", "search", "open_listing", "library", "install", "uninstall",
 		"launch", "game_status", "quote", "purchase", "top_up_link", "redeem", "review", "bug_report",
 		"friends", "friends_playing", "friend_request", "unfriend", "open_friends", "open_chat", "send_message",
-		"invite", "join_channel",
+		"invite", "join_channel", "cli_status",
 	])
 	check(names.size() == documented.size(), "the tool list has %d tools, expected %d" % [names.size(), documented.size()])
 	for name in documented:

@@ -1,5 +1,5 @@
 extends Node
-## Player tools only, localhost. Confirm before purchase, top-up, redeem, friend requests, sends, and invites.
+## Player tools only, localhost. Confirm before purchase, top-up, redeem, friend requests, removing a friend, sends, and invites.
 
 const TOOLS := [
 	["sign_in", "Start signing in. Returns at once. The person finishes in a browser; call session for the link and short code and to see when it is done", {"open_browser": "boolean"}],
@@ -21,6 +21,7 @@ const TOOLS := [
 	["friends", "List friends and requests", {}],
 	["friends_playing", "What friends are playing", {}],
 	["friend_request", "Send a friend request after confirm", {"username": "string"}],
+	["unfriend", "Remove a friend, or take back a friend request that has not been answered, after confirm", {"username": "string"}],
 	["open_friends", "Open the friends window", {}],
 	["open_chat", "Open a friend or game chat tab", {"kind": "string", "target": "string"}],
 	["send_message", "Send a chat message after confirm. target is a friend username or a game uid (that game's chat)", {"target": "string", "text": "string"}],
@@ -45,6 +46,7 @@ const REQUIRED := {
 	"join_channel": ["game_uid"],
 	"redeem": ["code"],
 	"friend_request": ["username"],
+	"unfriend": ["username"],
 	"invite": ["username", "game_uid"],
 	"open_chat": ["target"],
 	"send_message": ["target", "text"],
@@ -207,6 +209,11 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			var who := str(args.get("username", "")).strip_edges().to_lower()
 			return Confirm.ask("friend", "Send friend request?", "Send a friend request to %s" % who, func ():
 				_outcome("friend", Session.send_friend_request(who), "Friend request sent to %s" % who)
+			)
+		"unfriend":
+			var former := str(args.get("username", "")).strip_edges().to_lower()
+			return Confirm.ask("unfriend", "Remove %s?" % former, "%s will be removed from your friends, or their pending request taken back." % former, func ():
+				_outcome("unfriend", Session.remove_friend(former), "%s removed" % former)
 			)
 		"open_friends":
 			Shell.open_friends()

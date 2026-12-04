@@ -569,6 +569,17 @@ func _sweep(installs: Node, session: Node, updates: Node, router: Node) -> void:
 			friend_calls += 1
 	check(friend_calls == 1, "friend checks do not fetch on every line")
 	check(session.friend_action_status({"success": false, "error": {"message": "no"}}, false).find("no") >= 0, "decline errors are shown")
+	# Removing a friend, or taking back a request, asks the host once and forgets the cached list.
+	session._host_log = []
+	session._friends_loaded = true
+	session._scripted = {"remove_friend": {"success": true, "data": {"removed": true, "username": "ada"}}}
+	var removed: Dictionary = session.remove_friend("  ada ")
+	check(session.ok(removed) and not session._friends_loaded, "a removal succeeds and the friends list is fetched again")
+	check(session._host_log == ["remove_friend"], "a removal is one host call")
+	check(session.friend_removal_status(removed, "ada", false) == "ada is no longer your friend", "a removed friend is named")
+	check(session.friend_removal_status(removed, "ada", true) == "Request to ada taken back", "a request taken back is named")
+	session._scripted = {"remove_friend": {"success": false, "error": {"message": "You're not friends and there's no request"}}}
+	check(session.friend_removal_status(session.remove_friend("bob"), "bob", false).find("not friends") >= 0, "a refused removal shows the service's words")
 	session._scripted = {"get_library": {"success": true, "data": {"library": [{"game_uid": uid, "name": "Sky"}]}}}
 	session.invalidate_library()
 	var friends: Node = root.get_node("Shell")._friends

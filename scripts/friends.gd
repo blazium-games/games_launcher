@@ -10,8 +10,8 @@ var _invite_send: Button
 
 
 func _ready() -> void:
-	min_size = Vector2i(420, 480)
-	size = Vector2i(480, 640)
+	min_size = Vector2i(520, 480)
+	size = Vector2i(560, 640)
 	Brand.install(self)
 	title = "Friends"
 	close_requested.connect(hide)
@@ -82,7 +82,7 @@ func refresh() -> void:
 	_section("Sent", outgoing.size())
 	for row in outgoing:
 		if row is Dictionary:
-			_box.add_child(_label("Waiting for %s to answer" % str(row.get("username", ""))))
+			_outgoing(row)
 	if outgoing.is_empty():
 		_empty("You have no requests waiting.")
 	var mine := _rows(friends, ["friends"])
@@ -128,6 +128,27 @@ func _request(row: Dictionary) -> void:
 	_box.add_child(line)
 
 
+func _outgoing(row: Dictionary) -> void:
+	var username := str(row.get("username", ""))
+	if username.is_empty():
+		return
+	var line := HBoxContainer.new()
+	line.add_theme_constant_override("separation", 10)
+	var waiting := _label("Waiting for %s to answer" % username)
+	waiting.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	line.add_child(waiting)
+	var cancel := Brand.button("Cancel request")
+	cancel.pressed.connect(func () -> void:
+		Confirm.ask("unfriend", "Cancel the request to %s?" % username, "%s will no longer see your friend request. You can send a new one later." % username, func () -> void:
+			var result := Session.remove_friend(username)
+			_status.text = Session.friend_removal_status(result, username, true)
+			refresh()
+		)
+	)
+	line.add_child(cancel)
+	_box.add_child(line)
+
+
 func _friend(row: Dictionary, _playing: Dictionary) -> void:
 	var username := str(row.get("username", row.get("name", "")))
 	if username.is_empty():
@@ -159,6 +180,15 @@ func _friend(row: Dictionary, _playing: Dictionary) -> void:
 		_invite(username)
 	)
 	line.add_child(invite)
+	var remove := Brand.button("Remove")
+	remove.pressed.connect(func () -> void:
+		Confirm.ask("unfriend", "Remove %s?" % username, "%s will be removed from your friends. You can send a new request later." % username, func () -> void:
+			var result := Session.remove_friend(username)
+			_status.text = Session.friend_removal_status(result, username, false)
+			refresh()
+		)
+	)
+	line.add_child(remove)
 	_box.add_child(line)
 
 

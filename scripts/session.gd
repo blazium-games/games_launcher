@@ -196,8 +196,10 @@ func call_host(method: String, args: Array = []) -> Dictionary:
 			return scripted
 		return {}
 	var host := _host()
-	if host == null or not host.has_method(method):
+	if host == null:
 		return {"success": false, "error": {"message": "The Blazium host is not available. Reinstall the launcher."}}
+	if not host.has_method(method):
+		return {"success": false, "error": {"message": "This version of the launcher cannot do that yet. Update the launcher and try again."}}
 	var result = host.callv(method, args)
 	if result is Dictionary:
 		note_session_expired(result)
@@ -367,6 +369,20 @@ func send_friend_request(username: String) -> Dictionary:
 
 func respond_friend_request(request_uid: String, accept: bool) -> Dictionary:
 	return payload(call_host("respond_friend_request", [request_uid, accept]))
+
+
+## Removes a friend, or takes back a request that has not been answered. The service treats both the same.
+func remove_friend(username: String) -> Dictionary:
+	var result := payload(call_host("remove_friend", [username.strip_edges()]))
+	if ok(result):
+		_friends_loaded = false
+	return result
+
+
+func friend_removal_status(result: Dictionary, username: String, was_request: bool) -> String:
+	if ok(result):
+		return "Request to %s taken back" % username if was_request else "%s is no longer your friend" % username
+	return error_text(result)
 
 
 func irc_session() -> Dictionary:

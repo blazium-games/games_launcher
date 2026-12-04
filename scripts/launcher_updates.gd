@@ -11,6 +11,9 @@ const PRODUCT_LABELS := {
 	"crash_reporter": "Blazium Crash Reporter",
 }
 
+## Starts the raw error when blazium-cli itself is missing, followed by the folder that was searched.
+const CLI_MISSING := "cli missing: "
+
 var _dismissed: Dictionary = {}
 var _queue: Array = []
 var _products: Array = []
@@ -318,29 +321,46 @@ func _on_accepted() -> void:
 
 
 func resolve_cli() -> String:
-	return resolve_cli_in(install_dir(), OS.get_name())
+	var found := resolve_cli_in(install_dir(), OS.get_name())
+	if found != "" and found.get_base_dir() != install_dir() and not _cli_answers(found):
+		# A copy outside the launcher's own folder is used only when it says what it is.
+		return ""
+	return found
+
+
+## Where the update tool may be. The launcher's own folder comes first. On Windows the shared Blazium folder
+## the installer also fills (the parent of Games) comes after it. PATH and system folders are never searched.
+func cli_candidates(exe_dir: String, os_name: String) -> PackedStringArray:
+	var out := PackedStringArray()
+	if exe_dir.is_empty():
+		return out
+	var name := "blazium-cli.exe" if os_name == "Windows" else "blazium-cli"
+	out.append(exe_dir.path_join(name))
+	out.append(exe_dir.path_join("bin").path_join(name))
+	if os_name == "Windows":
+		var parent := exe_dir.get_base_dir()
+		if parent != "" and parent != exe_dir and parent.get_file().to_lower() == "blazium":
+			out.append(parent.path_join(name))
+	return out
 
 
 func resolve_cli_in(exe_dir: String, os_name: String) -> String:
-	# Only the launcher's own directory. PATH, BLAZIUM, and the parent folder are not trusted.
-	var names: PackedStringArray = ["blazium-cli.exe"] if os_name == "Windows" else ["blazium-cli"]
-	if exe_dir.is_empty():
-		return ""
-	for name in names:
-		var direct := exe_dir.path_join(name)
-		if FileAccess.file_exists(direct):
-			return direct
-		var nested := exe_dir.path_join("bin").path_join(name)
-		if FileAccess.file_exists(nested):
-			return nested
+	for path in cli_candidates(exe_dir, os_name):
+		if FileAccess.file_exists(path):
+			return path
 	return ""
 
+
+func _cli_answers(path: String) -> bool:
+	var output: Array = []
+	var code := OS.execute(path, PackedStringArray(["--version"]), output, true, false)
+	return code == 0 and not output.is_empty() and str(output[0]).strip_edges().begins_with("blazium-cli version")
 
 func _run(args: PackedStringArray) -> Variant:
 	_last_error = ""
 	var bin := resolve_cli()
 	if bin.is_empty():
-		_last_error = "blazium-cli not found"
+		_last_error = "%s%s" % [CLI_MISSING, install_dir()]
 		return null
 	var argv: PackedStringArray = ["--json"]
 	argv.append_array(args)
@@ -475,18 +495,55 @@ func check_status_summary(products: Array, queue: Array) -> String:
 	return "All products up to date"
 
 
+## What went wrong, in words that say what to do. The reason the tool gave is kept in `update_error_kind`
+## and in the log; it is never used to guess that the tool is missing.
+func update_error_kind(raw: String) -> String:
+	var text := raw.strip_edges()
+	var low := text.to_lower()
+	if text.begins_with(CLI_MISSING):
+		return "tool_missing"
+	if text.is_empty() or text == "Update check skipped":
+		return "unknown"
+	if text.begins_with("empty CLI"):
+		return "empty"
+	if text.begins_with("failed to parse JSON"):
+		return "unreadable"
+	for needle in ["unknown flag", "unknown command", "unknown product", "flag provided but not defined", "usage:"]:
+		if low.find(needle) >= 0:
+			return "tool_old"
+	for needle in ["dial tcp", "no such host", "connection refused", "connection reset", "timeout", "timed out", "deadline exceeded", "unreachable", "tls:", "eof", "network is", "proxyconnect", "i/o"]:
+		if low.find(needle) >= 0:
+			return "network"
+	for needle in ["manifest", "catalog", "launcher.json", "checksum", "sha256", "http 4", "http 5", "status 4", "status 5", "not in hub", "no hub download", "empty "]:
+		if low.find(needle) >= 0:
+			return "catalog"
+	if low.begins_with("cli exit"):
+		return "failed"
+	return "other"
+
+
 func friendly_update_error(raw: String) -> String:
 	var text := raw.strip_edges()
-	if text.is_empty() or text == "Update check skipped" or text.find("not found") >= 0:
-		return "The update tool is not installed. Reinstall the launcher to check for updates."
-	if text.begins_with("empty CLI"):
-		return "The update tool returned nothing. Try again later."
-	if text.begins_with("failed to parse JSON"):
-		return "The update tool returned a response that could not be read. Try again later."
-	if text.begins_with("CLI exit"):
-		return "The update tool failed. Try again later."
+	match update_error_kind(text):
+		"tool_missing":
+			var where := text.trim_prefix(CLI_MISSING)
+			var folder := " in %s" % where if where != "" else ""
+			return "The update tool (blazium-cli) was not found%s. Open Command line tools in your profile and choose Repair." % folder
+		"unknown":
+			return "No update information is available yet. Try again in a few minutes."
+		"empty":
+			return "The update tool returned nothing. Try again later."
+		"unreadable":
+			return "The update tool returned a response that could not be read. Try again later."
+		"tool_old":
+			return "The update tool is too old for this launcher. Open Command line tools in your profile and choose Update."
+		"network":
+			return "Could not reach the update service. Check your connection and try again."
+		"catalog":
+			return "The update catalog is missing or invalid right now. Try again later."
+		"failed":
+			return "The update tool failed. Try again later."
 	return text
-
 
 func packaged_update_block(exe_dir: String, os_name: String) -> String:
 	if os_name == "Windows":

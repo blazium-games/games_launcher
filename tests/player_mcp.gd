@@ -53,6 +53,15 @@ func _run() -> void:
 	check(mcp.refusal({"q": "snake"}, "search").is_empty(), "search needs no account")
 	check(not mcp.refusal({}, "search").is_empty(), "search needs a query")
 
+	# The Profile page shows people-readable rows, and a null from the service never reads as "<null>".
+	check(session.text_of(null) == "", "null is empty text")
+	session.profile = {"logged_on": true, "user_id": 0, "uid": "abc", "display_name": null, "avatar_url": null, "username": "snake", "jwt": "secret"}
+	var rows: Array = session.profile_rows()
+	var flat := JSON.stringify(rows)
+	check(flat.contains("snake") and flat.contains("Not set") and flat.contains("abc"), "the profile rows name the person")
+	check(not flat.contains("null") and not flat.contains("secret") and not flat.contains("logged_on"), "the profile rows hide raw fields")
+	session.profile = {}
+
 	if _failed:
 		quit(1)
 		return

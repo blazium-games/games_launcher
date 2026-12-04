@@ -2,16 +2,16 @@ extends Node
 ## Player tools only, localhost. Confirm before purchase, top-up, redeem, friend requests, sends, and invites.
 
 const TOOLS := [
-	["sign_in", "Start signing in and return the link and short code. The person finishes in a browser. wait_seconds waits for them", {"open_browser": "boolean", "wait_seconds": "integer"}],
+	["sign_in", "Start signing in. Returns at once. The person finishes in a browser; call session for the link and short code and to see when it is done", {"open_browser": "boolean"}],
 	["session", "Whether someone is signed in, who, and the sign-in link while one is open. Never returns a token", {}],
 	["sign_out", "Sign out and delete the kept session", {}],
 	["search", "Search the catalog", {"q": "string"}],
 	["open_listing", "Open a game listing", {"game_uid": "string"}],
 	["library", "List owned games", {}],
-	["install", "Install an owned game", {"game_uid": "string", "channel": "string"}],
+	["install", "Start installing an owned game and return at once. Poll game_status for installing, then installed", {"game_uid": "string", "channel": "string"}],
 	["uninstall", "Uninstall a local copy after confirm", {"game_uid": "string"}],
 	["launch", "Launch an owned installed game", {"game_uid": "string"}],
-	["game_status", "installed, running, or not_installed", {"game_uid": "string"}],
+	["game_status", "installing, installed, running, or not_installed", {"game_uid": "string"}],
 	["quote", "Live purchase quote", {"game_uid": "string", "kind": "string", "amount_cents": "integer"}],
 	["purchase", "Buy or donate with wallet balance after confirm", {"game_uid": "string", "kind": "string", "amount_cents": "integer"}],
 	["top_up_link", "Open a live card Checkout link after confirm", {"amount_cents": "integer"}],
@@ -78,30 +78,17 @@ func tool_names() -> PackedStringArray:
 	return names
 
 
-## Starts a sign-in and hands back the link and short code, so a person on another screen can
-## finish it. With wait_seconds it then waits for them. It never reports a token.
-func _sign_in(open_browser: bool, wait_seconds: int) -> Dictionary:
+## Starts a sign-in and returns at once. The runtime calls tools synchronously, so nothing here waits.
+## The link and short code show up in session once the service has answered. It never reports a token.
+func _sign_in(open_browser: bool) -> Dictionary:
 	if Session.is_authenticated():
 		return {"ok": true, "signed_in": true, "session": Session.status()}
-	Session.start_login(open_browser)
-	var waited := 0.0
-	while waited < 20.0 and Session.login_url == "" and Session.login_error == "":
-		await get_tree().create_timer(0.25).timeout
-		waited += 0.25
+	var waiting_on_person: bool = Session.login_url != "" and Session.login_error == "" and Session.login_state in [1, 2, 3]
+	if not waiting_on_person:
+		Session.start_login(open_browser)
 	if Session.login_error != "":
 		return {"ok": false, "error": Session.login_error}
-	if Session.login_url == "":
-		return {"ok": false, "error": "The sign-in service did not answer. Try again."}
-	var waited_for_person := 0.0
-	while waited_for_person < float(wait_seconds) and not Session.is_authenticated() and Session.login_error == "":
-		await get_tree().create_timer(1.0).timeout
-		waited_for_person += 1.0
-	if Session.is_authenticated():
-		return {"ok": true, "signed_in": true, "session": Session.status()}
-	if Session.login_error != "":
-		return {"ok": false, "error": Session.login_error}
-	return {"ok": true, "signed_in": false, "session": Session.status(), "message": "Open the link and sign in, then call session to see when it is done."}
-
+	return {"ok": true, "signed_in": false, "pending": true, "session": Session.status(), "message": "Sign-in started. Call session for the link and code, open the link in a browser, and call session again to see when it is done."}
 
 ## Why a call cannot run yet, or an empty dictionary when it can.
 func refusal(args: Dictionary, name: String) -> Dictionary:
@@ -119,7 +106,7 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 		return refused
 	match name:
 		"sign_in":
-			return await _sign_in(bool(args.get("open_browser", true)), clampi(int(args.get("wait_seconds", 0)), 0, 600))
+			return _sign_in(bool(args.get("open_browser", true)))
 		"session":
 			return {"ok": true, "session": Session.status()}
 		"sign_out":
@@ -133,7 +120,18 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 		"library":
 			return Session.library()
 		"install":
-			return await Installs.install_file_with_progress(str(args.get("game_uid", "")), Installs.pick_file(str(args.get("game_uid", "")), str(args.get("channel", ""))))
+			var install_uid := str(args.get("game_uid", ""))
+			if Installs.install_in_progress(install_uid):
+				return {"ok": true, "started": true, "message": "Already installing"}
+			var file_uid := Installs.pick_file(install_uid, str(args.get("channel", "")))
+			if file_uid.is_empty():
+				return {"ok": false, "error": "There is no download for this computer"}
+			# The install yields while it downloads. Started without waiting, it runs on and a failure
+			# before the first wait comes back as the result.
+			var started = Callable(Installs, "install_file_with_progress").call(install_uid, file_uid)
+			if started is Dictionary:
+				return started
+			return {"ok": true, "started": true, "message": "Installing. Call game_status to follow it."}
 		"uninstall":
 			var game_uid := str(args.get("game_uid", ""))
 			if Installs.install_in_progress(game_uid):
@@ -149,6 +147,8 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			return Installs.launch(str(args.get("game_uid", "")))
 		"game_status":
 			var status := Installs.status(str(args.get("game_uid", "")))
+			if Installs.install_in_progress(str(args.get("game_uid", ""))):
+				status = "installing"
 			return {"ok": true, "status": "not_installed" if status == "stopped" else status}
 		"quote":
 			return Session.quote(str(args.get("game_uid", "")), str(args.get("kind", "purchase")), int(args.get("amount_cents", 0)))

@@ -702,6 +702,25 @@ func sign_out() -> void:
 
 
 ## What the person or an agent may see about the session. The token never appears here.
+## A JSON null must read as empty, not as the word "<null>".
+static func text_of(value: Variant) -> String:
+	return "" if value == null else str(value).strip_edges()
+
+
+## What the Profile page shows: only what a person recognises, never raw fields or tokens.
+func profile_rows() -> Array:
+	var rows: Array = []
+	var username := text_of(profile.get("username", ""))
+	if not username.is_empty():
+		rows.append(["Username", username])
+	var shown := text_of(profile.get("display_name", ""))
+	rows.append(["Display name", shown if not shown.is_empty() else "Not set"])
+	var uid := text_of(profile.get("uid", ""))
+	if not uid.is_empty():
+		rows.append(["Account ID", uid])
+	return rows
+
+
 func status() -> Dictionary:
 	var signed_in := is_authenticated()
 	var info := {}
@@ -711,9 +730,9 @@ func status() -> Dictionary:
 	var out := {
 		"signed_in": signed_in,
 		"state": login_state,
-		"username": str(profile.get("username", "")) if signed_in else "",
-		"display_name": str(profile.get("display_name", "")) if signed_in else "",
-		"uid": str(profile.get("uid", "")) if signed_in else "",
+		"username": text_of(profile.get("username", "")) if signed_in else "",
+		"display_name": text_of(profile.get("display_name", "")) if signed_in else "",
+		"uid": text_of(profile.get("uid", "")) if signed_in else "",
 		"error": login_error,
 		"stored_by_os": bool(info.get("stored_by_os", false)),
 	}

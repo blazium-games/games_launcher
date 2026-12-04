@@ -627,10 +627,8 @@ func _profile() -> void:
 	var card := Brand.panel()
 	var rows := VBoxContainer.new()
 	rows.add_theme_constant_override("separation", 6)
-	for key in Session.profile.keys():
-		if str(key).to_lower().find("jwt") >= 0 or str(key).to_lower().find("token") >= 0:
-			continue
-		rows.add_child(_line("%s: %s" % [key, Session.profile[key]]))
+	for row in Session.profile_rows():
+		rows.add_child(_line("%s: %s" % [row[0], row[1]]))
 	if rows.get_child_count() > 0:
 		card.add_child(rows)
 		_body.add_child(card)

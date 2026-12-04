@@ -223,8 +223,8 @@ func _balance_grid(grid: GridContainer, cols: int) -> void:
 			control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 
-func _sync_frame(page: String) -> void:
-	var signed_out := page == "login"
+func _sync_frame(_page_name: String) -> void:
+	var signed_out := not Session.is_authenticated()
 	if _chrome_box != null:
 		_chrome_box.visible = not signed_out
 	if _sample != null:

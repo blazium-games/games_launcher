@@ -85,23 +85,49 @@ func show_redeem(code: String) -> void:
 	_go("redeem", {"code": code})
 
 
+## Where a helper window opens: beside the launcher on the same screen, never on another monitor and
+## never off the usable area. Right of the launcher if it fits, else left, else centred on the screen.
+static func window_spot(main_rect: Rect2i, size: Vector2i, usable: Rect2i) -> Vector2i:
+	var gap := 12
+	var x := main_rect.end.x + gap
+	if x + size.x > usable.end.x:
+		x = main_rect.position.x - size.x - gap
+	if x < usable.position.x:
+		x = usable.position.x + maxi(0, (usable.size.x - size.x) / 2)
+	var y := clampi(main_rect.position.y, usable.position.y, maxi(usable.position.y, usable.end.y - size.y))
+	return Vector2i(x, y)
+
+
+## Shows a helper window. The first time it also puts it next to the launcher, and an open one is
+## raised, un-minimised and focused.
+func _reveal(win: Window) -> void:
+	if not win.visible:
+		var main := get_tree().root.get_window()
+		var screen := main.current_screen
+		var usable := DisplayServer.screen_get_usable_rect(screen)
+		win.current_screen = screen
+		win.size = Vector2i(mini(win.size.x, usable.size.x), mini(win.size.y, usable.size.y))
+		win.position = window_spot(Rect2i(main.position, main.size), win.size, usable)
+	win.show()
+	if win.mode == Window.MODE_MINIMIZED:
+		win.mode = Window.MODE_WINDOWED
+	win.grab_focus()
+
+
 func open_friends() -> void:
-	_friends.show()
-	_friends.grab_focus()
+	_reveal(_friends)
 	if _friends.has_method("refresh"):
 		_friends.refresh()
 
 
 func open_chat_friend(username: String) -> void:
-	_chats.show()
-	_chats.grab_focus()
+	_reveal(_chats)
 	if _chats.has_method("open_friend"):
 		_chats.open_friend(username)
 
 
 func open_chat_game(game_uid: String) -> void:
-	_chats.show()
-	_chats.grab_focus()
+	_reveal(_chats)
 	if _chats.has_method("open_game"):
 		_chats.open_game(game_uid)
 

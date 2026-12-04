@@ -65,6 +65,19 @@ func _run() -> void:
 	check(session.error_text({"ok": false, "code": "game_mismatch"}) == session.GAME_MISMATCH_TEXT, "a host refusal for another game is put in words")
 	check(session.error_text({"error": {"message": "Nope"}}) == "Nope", "service messages pass through")
 
+	# Helper windows open beside the launcher, on its screen, inside the usable area.
+	var shell := load("res://scripts/shell.gd")
+	var usable := Rect2i(0, 0, 1920, 1040)
+	var spot: Vector2i = shell.window_spot(Rect2i(100, 100, 1100, 720), Vector2i(420, 640), usable)
+	check(spot == Vector2i(1212, 100), "the friends window opens to the right when it fits, got %s" % spot)
+	spot = shell.window_spot(Rect2i(1000, 100, 1000 - 80, 720), Vector2i(420, 640), usable)
+	check(spot.x == 1000 - 420 - 12, "it opens to the left when the right side is full, got %s" % spot)
+	spot = shell.window_spot(Rect2i(0, 0, 1920, 1040), Vector2i(420, 640), usable)
+	check(spot.x >= 0 and spot.x + 420 <= 1920, "it stays on screen over a full-screen launcher, got %s" % spot)
+	spot = shell.window_spot(Rect2i(500, 900, 800, 600), Vector2i(420, 640), usable)
+	check(spot.y + 640 <= 1040, "it is never pushed below the screen, got %s" % spot)
+	check(spot.y >= 0, "nor above it")
+
 	if _failed:
 		quit(1)
 		return

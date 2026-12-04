@@ -28,6 +28,7 @@ func _bootstrap() -> void:
 		return
 	_start()
 	_register()
+	_publish_mcp_bearer()
 
 
 func _user_path() -> String:
@@ -90,8 +91,33 @@ func _write_file(created_unix: int) -> void:
 		"executable": OS.get_executable_path(),
 		"created_unix": created_unix,
 	}
+	var bearer := mcp_bearer()
+	if not bearer.is_empty():
+		payload["mcp_token"] = bearer
 	if not OwnerOnlyFile.write(config_path, JSON.stringify(payload, "\t")):
 		push_warning("launcher_remote.json could not be written owner-only")
+
+
+## The MCP endpoint on this port wants its own per-launch bearer, not the remote token. Without it
+## in the owner-only file no agent could ever connect.
+func mcp_bearer() -> String:
+	if not ClassDB.class_exists("JustAMCPToolExecutor") or not ClassDB.can_instantiate("JustAMCPToolExecutor"):
+		return ""
+	var executor = ClassDB.instantiate("JustAMCPToolExecutor")
+	if executor == null:
+		return ""
+	var bearer := str(executor.call("instance_bearer"))
+	if executor is RefCounted:
+		return bearer
+	executor.free()
+	return bearer
+
+
+func _publish_mcp_bearer() -> void:
+	if mcp_bearer().is_empty():
+		return
+	var parsed := _read_owner_only(config_path)
+	_write_file(int(parsed.get("created_unix", Time.get_unix_time_from_system())))
 
 
 ## The server reuses an HTTP listener that is already open, so it can end up on a port other than

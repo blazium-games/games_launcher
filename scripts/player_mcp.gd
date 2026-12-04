@@ -9,9 +9,9 @@ const TOOLS := [
 	["open_listing", "Open a game listing", {"game_uid": "string"}],
 	["library", "List owned games", {}],
 	["install", "Install an owned game", {"game_uid": "string", "channel": "string"}],
-	["uninstall", "Uninstall a local copy", {"game_uid": "string"}],
+	["uninstall", "Uninstall a local copy after confirm", {"game_uid": "string"}],
 	["launch", "Launch an owned installed game", {"game_uid": "string"}],
-	["game_status", "Installed, running, or stopped", {"game_uid": "string"}],
+	["game_status", "installed, running, or not_installed", {"game_uid": "string"}],
 	["quote", "Live purchase quote", {"game_uid": "string", "kind": "string", "amount_cents": "integer"}],
 	["purchase", "Buy or donate with wallet balance after confirm", {"game_uid": "string", "kind": "string", "amount_cents": "integer"}],
 	["top_up_link", "Open a live card Checkout link after confirm", {"amount_cents": "integer"}],
@@ -28,6 +28,29 @@ const TOOLS := [
 	["join_channel", "Join a game channel", {"game_uid": "string"}],
 ]
 
+## Every tool except these needs a signed-in account. They answer before anything is shown to the person.
+const PUBLIC_TOOLS := ["sign_in", "session", "sign_out", "search", "open_listing", "game_status", "uninstall"]
+const SIGN_IN_FIRST := "Not signed in. Call sign_in first, then try again."
+## Arguments a tool cannot run without. A missing one is refused by name instead of reaching the service.
+const REQUIRED := {
+	"open_listing": ["game_uid"],
+	"install": ["game_uid"],
+	"uninstall": ["game_uid"],
+	"launch": ["game_uid"],
+	"game_status": ["game_uid"],
+	"quote": ["game_uid"],
+	"purchase": ["game_uid"],
+	"review": ["game_uid"],
+	"bug_report": ["game_uid", "message"],
+	"join_channel": ["game_uid"],
+	"redeem": ["code"],
+	"friend_request": ["username"],
+	"invite": ["username", "game_uid"],
+	"open_chat": ["target"],
+	"send_message": ["target", "text"],
+	"search": ["q"],
+}
+
 
 func _ready() -> void:
 	call_deferred("_register")
@@ -43,6 +66,8 @@ func _register() -> void:
 		var schema := {"type": "object", "properties": {}, "additionalProperties": false}
 		for key in spec[2].keys():
 			schema["properties"][key] = {"type": spec[2][key]}
+		if REQUIRED.has(spec[0]):
+			schema["required"] = REQUIRED[spec[0]]
 		runtime.register_tool(spec[0], spec[1], schema, Callable(self, "_run").bind(spec[0]))
 
 
@@ -78,7 +103,20 @@ func _sign_in(open_browser: bool, wait_seconds: int) -> Dictionary:
 	return {"ok": true, "signed_in": false, "session": Session.status(), "message": "Open the link and sign in, then call session to see when it is done."}
 
 
+## Why a call cannot run yet, or an empty dictionary when it can.
+func refusal(args: Dictionary, name: String) -> Dictionary:
+	for key in REQUIRED.get(name, []):
+		if str(args.get(key, "")).strip_edges().is_empty():
+			return {"ok": false, "error": "%s is required" % key}
+	if not PUBLIC_TOOLS.has(name) and not Session.is_authenticated():
+		return {"ok": false, "error": SIGN_IN_FIRST, "needs_sign_in": true}
+	return {}
+
+
 func _run(args: Dictionary, name: String) -> Dictionary:
+	var refused := refusal(args, name)
+	if not refused.is_empty():
+		return refused
 	match name:
 		"sign_in":
 			return await _sign_in(bool(args.get("open_browser", true)), clampi(int(args.get("wait_seconds", 0)), 0, 600))
@@ -100,14 +138,18 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			var game_uid := str(args.get("game_uid", ""))
 			if Installs.install_in_progress(game_uid):
 				return {"ok": false, "error": "Wait for the install to finish"}
-			if not bool(args.get("confirm", false)):
-				var title := Session.display_name(Session.game_title(game_uid), game_uid)
-				return {"ok": false, "needs_confirm": true, "error": Installs.uninstall_prompt(title, Installs.is_running(game_uid))}
-			return Installs.uninstall(game_uid, true)
+			if not Installs.is_installed(game_uid) and not Installs.is_running(game_uid):
+				return {"ok": false, "error": "That game is not installed"}
+			var title := Session.display_name(Session.game_title(game_uid), game_uid)
+			var running := Installs.is_running(game_uid)
+			return Confirm.ask("uninstall", "Uninstall %s?" % title, Installs.uninstall_prompt(title, running), func ():
+				Installs.uninstall(game_uid, true)
+			)
 		"launch":
 			return Installs.launch(str(args.get("game_uid", "")))
 		"game_status":
-			return {"ok": true, "status": Installs.status(str(args.get("game_uid", "")))}
+			var status := Installs.status(str(args.get("game_uid", "")))
+			return {"ok": true, "status": "not_installed" if status == "stopped" else status}
 		"quote":
 			return Session.quote(str(args.get("game_uid", "")), str(args.get("kind", "purchase")), int(args.get("amount_cents", 0)))
 		"purchase":
@@ -162,7 +204,7 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 				Shell.open_chat_friend(str(args.get("target", "")))
 			return {"ok": true}
 		"send_message":
-			return Confirm.ask("send", "Send this message?", str(args.get("text", "")), func ():
+			return Confirm.ask("send", "Send this message?", "To %s: %s" % [str(args.get("target", "")), str(args.get("text", ""))], func ():
 				IrcClient.send_privmsg(str(args.get("target", "")), str(args.get("text", "")))
 			)
 		"invite":

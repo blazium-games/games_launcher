@@ -349,3 +349,12 @@ def test_hub_script_rejects_a_downgrade(tmp_path: Path):
     )
     assert proc.returncode != 0
     assert not (tmp_path / "setup.exe").exists()
+
+
+def test_launcher_mcp_bearer_is_published_owner_only():
+    remote = _text("scripts/launcher_remote.gd")
+    # The MCP endpoint wants its own per-launch bearer. An agent can only learn it from the owner-only file.
+    assert "instance_bearer" in remote
+    assert "mcp_token" in remote
+    assert "OwnerOnlyFile.write" in remote
+

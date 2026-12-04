@@ -5,6 +5,10 @@ extends SceneTree
 
 var _dir := "/tmp/shots"
 var _size := Vector2i(1100, 720)
+var _audit_on := false
+var _audit_tag := ""
+var _audit_problems: Array = []
+var _audit_keep_shots := false
 
 
 func _init() -> void:
@@ -24,6 +28,15 @@ func _run() -> void:
 	if not OS.get_cmdline_user_args().has("--ui-preview"):
 		await _run_plain(shell)
 		return
+	if OS.get_cmdline_user_args().has("--audit"):
+		await _audit(session, shell, confirm, installs)
+		return
+	await _flow(session, shell, confirm, installs)
+	print("shots written to %s" % _dir)
+	quit(0)
+
+
+func _flow(session: Node, shell: Node, confirm: Node, installs: Node) -> void:
 	session.enable_ui_preview()
 	session.preview_signed_in = false
 	session.login_error = ""
@@ -143,8 +156,6 @@ func _run() -> void:
 	await _settle()
 	_save_window(shell._chats, "chat")
 	shell._chats.hide()
-	print("shots written to %s" % _dir)
-	quit(0)
 
 
 func _parse_args() -> void:
@@ -238,6 +249,10 @@ func _settle() -> void:
 
 
 func _save(name: String) -> void:
+	if _audit_on:
+		_audit_lint(name, root, Rect2(Vector2.ZERO, Vector2(root.size) / maxf(root.content_scale_factor, 0.01)))
+		if not _audit_keep_shots:
+			return
 	var image := root.get_viewport().get_texture().get_image()
 	var path := _dir.path_join("%s.png" % name)
 	var err := image.save_png(path)
@@ -245,7 +260,119 @@ func _save(name: String) -> void:
 
 
 func _save_window(win: Window, name: String) -> void:
+	if _audit_on:
+		_audit_lint(name, win, Rect2(Vector2.ZERO, Vector2(win.size)))
+		if win.size.x < win.min_size.x or win.size.y < win.min_size.y:
+			_audit_problems.append("%s %s: window %s is smaller than its minimum %s" % [_audit_tag, name, win.size, win.min_size])
+		if not _audit_keep_shots:
+			return
 	var image := win.get_viewport().get_texture().get_image()
 	var path := _dir.path_join("%s.png" % name)
 	var err := image.save_png(path)
 	print("shot %s %dx%d err=%s" % [name, image.get_width(), image.get_height(), err])
+
+## `--audit` runs the whole preview tour at each window size and scale and lints every page for layout
+## defects: a control past the window edge, a label or button wider than its box, wrapped text with lines
+## cut off, and a sideways scrollbar. It prints one line per defect and exits 1 if there are any.
+## `--sizes 800x520,1100x720,1920x1080 --scales 1,1.5,2 --keep-shots` narrow it or keep the screenshots.
+func _audit(session: Node, shell: Node, confirm: Node, installs: Node) -> void:
+	_audit_on = true
+	var sizes: Array = [Vector2i(800, 520), Vector2i(1100, 720), Vector2i(1920, 1080)]
+	var scales: Array = [1.0, 1.5, 2.0]
+	var args := OS.get_cmdline_user_args()
+	for i in args.size():
+		if str(args[i]) == "--sizes" and i + 1 < args.size():
+			sizes = []
+			for part in str(args[i + 1]).split(","):
+				var xy := part.split("x")
+				if xy.size() == 2:
+					sizes.append(Vector2i(int(xy[0]), int(xy[1])))
+		if str(args[i]) == "--scales" and i + 1 < args.size():
+			scales = []
+			for part in str(args[i + 1]).split(","):
+				scales.append(float(part))
+	_audit_keep_shots = args.has("--keep-shots")
+	for size in sizes:
+		for factor in scales:
+			# 200% of 800x520 is a 400x260 layout, which is not a supported window; skip what is too small to use.
+			if float(size.x) / factor < 800.0 or float(size.y) / factor < 520.0:
+				continue
+			_size = size
+			_apply_size()
+			root.content_scale_factor = factor
+			_audit_tag = "%dx%d@%d%%" % [size.x, size.y, int(factor * 100.0)]
+			var shot_dir := _dir
+			_dir = shot_dir.path_join(_audit_tag.replace("@", "_"))
+			DirAccess.make_dir_recursive_absolute(_dir)
+			await _flow(session, shell, confirm, installs)
+			_dir = shot_dir
+			print("audited %s, %d problems so far" % [_audit_tag, _audit_problems.size()])
+	var unique := {}
+	for line in _audit_problems:
+		unique[str(line)] = true
+	for line in unique.keys():
+		print("LAYOUT %s" % line)
+	print("audit finished: %d problems" % unique.size())
+	quit(1 if unique.size() > 0 else 0)
+
+
+func _audit_lint(page: String, window: Node, bounds: Rect2) -> void:
+	_lint_node(window, window, page, bounds, false)
+
+
+func _lint_node(node: Node, window: Node, page: String, bounds: Rect2, in_scroll: bool) -> void:
+	for child in node.get_children():
+		if child is Window:
+			continue
+		if not (child is Control):
+			_lint_node(child, window, page, bounds, in_scroll)
+			continue
+		var c: Control = child
+		if not c.is_visible_in_tree():
+			continue
+		var scrolled := in_scroll or c is ScrollContainer
+		var rect := c.get_global_rect()
+		var where := "%s %s %s" % [_audit_tag, page, _describe(c)]
+		if c.size.x > 0.0 and c.size.y > 0.0:
+			if not in_scroll and (rect.position.x < bounds.position.x - 1.0 or rect.end.x > bounds.end.x + 1.0 or rect.end.y > bounds.end.y + 1.0 or rect.position.y < bounds.position.y - 1.0):
+				if not (c is ColorRect):
+					_audit_problems.append("%s runs past the window edge (%s in %s)" % [where, rect, bounds])
+			_lint_text(c, where)
+		if c is ScrollContainer:
+			var sc: ScrollContainer = c
+			if sc.horizontal_scroll_mode != ScrollContainer.SCROLL_MODE_DISABLED:
+				var bar := sc.get_h_scroll_bar()
+				if bar != null and bar.visible and bar.max_value > bar.page + 1.0:
+					_audit_problems.append("%s scrolls sideways" % where)
+		_lint_node(c, window, page, bounds, scrolled)
+
+
+func _describe(c: Control) -> String:
+	var text := ""
+	if c is Label:
+		text = (c as Label).text
+	elif c is Button:
+		text = (c as Button).text
+	text = text.replace("\n", " ").substr(0, 28)
+	return "%s '%s'" % [c.get_class(), text if text != "" else str(c.name)]
+
+
+func _lint_text(c: Control, where: String) -> void:
+	if c is Label:
+		var label := c as Label
+		if label.text.is_empty():
+			return
+		if label.autowrap_mode != TextServer.AUTOWRAP_OFF:
+			if label.get_line_count() > label.get_visible_line_count() and label.clip_text == false and label.max_lines_visible < 0:
+				_audit_problems.append("%s has wrapped lines cut off" % where)
+			return
+		if label.clip_text or label.text_overrun_behavior != TextServer.OVERRUN_NO_TRIMMING:
+			return
+		if c.get_combined_minimum_size().x > c.size.x + 1.0:
+			_audit_problems.append("%s text is wider than its box (%d > %d)" % [where, int(c.get_combined_minimum_size().x), int(c.size.x)])
+	elif c is Button and not (c is OptionButton):
+		var button := c as Button
+		if button.text.is_empty() or button.clip_text:
+			return
+		if c.get_combined_minimum_size().x > c.size.x + 1.0:
+			_audit_problems.append("%s label is wider than the button (%d > %d)" % [where, int(c.get_combined_minimum_size().x), int(c.size.x)])

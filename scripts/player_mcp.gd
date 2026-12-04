@@ -1,5 +1,5 @@
 extends Node
-## Player tools only, localhost. Confirm before purchase, top-up, redeem, friend requests, sends, and invites.
+## Player tools only, localhost. Confirm before purchase, top-up, redeem, friend requests, removing a friend, sends, and invites.
 
 const TOOLS := [
 	["sign_in", "Start signing in. Returns at once. The person finishes in a browser; call session for the link and short code and to see when it is done", {"open_browser": "boolean"}],
@@ -21,15 +21,17 @@ const TOOLS := [
 	["friends", "List friends and requests", {}],
 	["friends_playing", "What friends are playing", {}],
 	["friend_request", "Send a friend request after confirm", {"username": "string"}],
+	["unfriend", "Remove a friend, or take back a friend request that has not been answered, after confirm", {"username": "string"}],
 	["open_friends", "Open the friends window", {}],
 	["open_chat", "Open a friend or game chat tab", {"kind": "string", "target": "string"}],
 	["send_message", "Send a chat message after confirm. target is a friend username or a game uid (that game's chat)", {"target": "string", "text": "string"}],
 	["invite", "Invite a friend to a game after confirm", {"username": "string", "game_uid": "string"}],
 	["join_channel", "Join a game channel", {"game_uid": "string"}],
+	["cli_status", "Where blazium-cli is on this computer, its version, whether a terminal finds it by name, and whether the launcher has its own copy to install. Reads only", {}],
 ]
 
 ## Every tool except these needs a signed-in account. They answer before anything is shown to the person.
-const PUBLIC_TOOLS := ["sign_in", "session", "sign_out", "search", "open_listing", "game_status", "uninstall"]
+const PUBLIC_TOOLS := ["sign_in", "session", "sign_out", "search", "open_listing", "game_status", "uninstall", "cli_status"]
 const SIGN_IN_FIRST := "Not signed in. Call sign_in first, then try again."
 ## Arguments a tool cannot run without. A missing one is refused by name instead of reaching the service.
 const REQUIRED := {
@@ -45,6 +47,7 @@ const REQUIRED := {
 	"join_channel": ["game_uid"],
 	"redeem": ["code"],
 	"friend_request": ["username"],
+	"unfriend": ["username"],
 	"invite": ["username", "game_uid"],
 	"open_chat": ["target"],
 	"send_message": ["target", "text"],
@@ -208,6 +211,11 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			return Confirm.ask("friend", "Send friend request?", "Send a friend request to %s" % who, func ():
 				_outcome("friend", Session.send_friend_request(who), "Friend request sent to %s" % who)
 			)
+		"unfriend":
+			var former := str(args.get("username", "")).strip_edges().to_lower()
+			return Confirm.ask("unfriend", "Remove %s?" % former, "%s will be removed from your friends, or their pending request taken back." % former, func ():
+				_outcome("unfriend", Session.remove_friend(former), "%s removed" % former)
+			)
 		"open_friends":
 			Shell.open_friends()
 			return {"ok": true}
@@ -225,8 +233,15 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			var shown := "%s chat" % Session.display_name(Session.game_title(raw_target), raw_target) if is_game else raw_target
 			var message := str(args.get("text", ""))
 			return Confirm.ask("send", "Send this message?", "To %s: %s" % [shown, message], func ():
-				var sent := IrcClient.send_privmsg(channel, message)
-				_outcome("send", {"ok": true} if sent else {"ok": false, "error": "Not connected to chat. The message was not sent."}, "Message sent to %s" % shown)
+				if is_game:
+					# The same path as the Chat window: the chat is opened in the store and joined, window or not.
+					ChatStore.open(ChatStore.key_game(raw_target), Session.display_name(Session.game_title(raw_target), raw_target), true, raw_target.to_lower(), channel)
+					IrcClient.join_game(raw_target)
+				var sent: Dictionary = IrcClient.send_message(channel, message)
+				var done := "Message sent to %s" % shown
+				if bool(sent.get("queued", false)):
+					done = "Chat is reconnecting. The message to %s will be sent when it is back." % shown
+				_outcome("send", {"ok": bool(sent.get("ok", false)), "error": str(sent.get("error", ""))} if not bool(sent.get("ok", false)) else {"ok": true, "queued": bool(sent.get("queued", false))}, done)
 			)
 		"invite":
 			var friend := str(args.get("username", "")).strip_edges().to_lower()
@@ -236,6 +251,8 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 				var invited := IrcClient.send_invite(friend, invite_uid)
 				_outcome("invite", {"ok": true} if invited else {"ok": false, "error": "The invite was not sent. Check that chat is connected."}, "Invite sent to %s" % friend)
 			)
+		"cli_status":
+			return {"ok": true, "cli": LauncherUpdates.cli_status()}
 		"join_channel":
 			IrcClient.join_game(str(args.get("game_uid", "")))
 			Shell.open_chat_game(str(args.get("game_uid", "")))

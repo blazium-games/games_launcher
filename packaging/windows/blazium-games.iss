@@ -58,13 +58,16 @@ UninstallLogging=yes
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
+Name: "addpath"; Description: "Add the Blazium tools folder to the system PATH, so blazium-cli and chauffeur work in any terminal"; GroupDescription: "Command line tools:"
 Name: "installhub"; Description: "Download and install BlaziumHub into the shared Blazium folder"; GroupDescription: "Optional tools:"; Flags: unchecked
 
 [Files]
 Source: "{#MyAppSourceDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyAppSourceDir}\crash_reporter.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyAppSourceDir}\chauffeur.exe"; DestDir: "{autopf}\Blazium"; Flags: ignoreversion
-Source: "{#MyAppSourceDir}\blazium-cli.exe"; DestDir: "{autopf}\Blazium"; Flags: ignoreversion onlyifdoesntexist uninsneveruninstall
+; The shared copy is refreshed on every install so a stale blazium-cli cannot outlive the launcher that needs it.
+; When BlaziumHub owns the shared folder, its copy is left alone.
+Source: "{#MyAppSourceDir}\blazium-cli.exe"; DestDir: "{autopf}\Blazium"; Flags: ignoreversion uninsneveruninstall; Check: RefreshSharedCli
 Source: "{#MyAppSourceDir}\blazium-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "games.cmd"; DestDir: "{autopf}\Blazium"; Flags: ignoreversion uninsneveruninstall
 ; License texts. The launcher is MIT. The engine in BlaziumLauncher.exe is MIT with third-party notices.
@@ -219,6 +222,12 @@ function HubInstalledIn(Root: String): Boolean;
 begin
   Result := FileExists(AddBackslash(Root) + 'Hub\BlaziumHub.exe') or
             FileExists(AddBackslash(Root) + 'Engine\BlaziumHub.exe');
+end;
+
+// True when this setup should write the shared blazium-cli: BlaziumHub, when present, manages that copy itself.
+function RefreshSharedCli: Boolean;
+begin
+  Result := not HubInstalledIn(SharedRoot);
 end;
 
 procedure SetStatus(const Line: String);
@@ -500,8 +509,13 @@ begin
   Already := SkipProtocol or CliWasPresent;
   if not RegQueryStringValue(HKLM, EnvironmentKey, 'BLAZIUM', Existing) then
     RegWriteExpandStringValue(HKLM, EnvironmentKey, 'BLAZIUM', SharedRoot);
-  EnvAddPath(SharedRoot);
-  Log('Step: BLAZIUM=' + SharedRoot + ' and PATH checked');
+  if WizardIsTaskSelected('addpath') then
+  begin
+    EnvAddPath(SharedRoot);
+    Log('Step: BLAZIUM=' + SharedRoot + ' and PATH checked');
+  end
+  else
+    Log('Step: BLAZIUM=' + SharedRoot + '; PATH left alone (the addpath task was not selected)');
   SaveText(ExpandConstant('{app}\VERSION'), '{#MyAppVersion}');
   Log('Step: wrote ' + ExpandConstant('{app}\VERSION'));
   if Already then

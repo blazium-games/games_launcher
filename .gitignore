@@ -11,3 +11,6 @@ __pycache__/
 *.pyc
 packaging/windows/Output/
 packaging/linux/nfpm.generated.yaml
+
+# QA only: allows the dev harness to call extra methods through remote control
+override.cfg

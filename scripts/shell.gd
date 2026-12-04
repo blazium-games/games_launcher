@@ -21,6 +21,9 @@ func _ready() -> void:
 	_chats.hide()
 	LauncherRemote.register_user_scheme()
 	Session.signed_out.connect(_on_signed_out)
+	ChatStore.notice.connect(func (text: String) -> void:
+		flash.emit(text)
+	)
 
 
 ## Signing out closes Friends and Chat and forgets their contents. The next account starts clean.
@@ -147,6 +150,11 @@ func open_friends() -> void:
 	_reveal(_friends)
 	if _friends.has_method("refresh"):
 		_friends.refresh()
+
+
+## Shows the Chat window as it is: every open chat, with what has arrived while it was closed.
+func open_chat() -> void:
+	_reveal(_chats)
 
 
 func open_chat_friend(username: String) -> void:

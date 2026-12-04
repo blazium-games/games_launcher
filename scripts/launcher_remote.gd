@@ -3,6 +3,7 @@ extends Node
 
 const DEFAULT_PORT := 39220
 const OwnerOnlyFile := preload("res://scripts/owner_only_file.gd")
+const LocalBearer := preload("res://scripts/local_bearer.gd")
 
 var host: String = "127.0.0.1"
 var port: int = DEFAULT_PORT
@@ -101,8 +102,9 @@ func _write_file(created_unix: int) -> void:
 ## The MCP endpoint on this port wants its own per-launch bearer, not the remote token. Without it
 ## in the owner-only file no agent could ever connect.
 func mcp_bearer() -> String:
-	if not ClassDB.class_exists("JustAMCPToolExecutor") or not ClassDB.can_instantiate("JustAMCPToolExecutor"):
-		return ""
+	# Only an editor build checks the executor's bearer. An export build checks the project setting, even when the class is present.
+	if not OS.has_feature("editor") or not ClassDB.class_exists("JustAMCPToolExecutor") or not ClassDB.can_instantiate("JustAMCPToolExecutor"):
+		return LocalBearer.current()
 	var executor = ClassDB.instantiate("JustAMCPToolExecutor")
 	if executor == null:
 		return ""

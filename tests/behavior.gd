@@ -210,13 +210,19 @@ func _routine_status(session: Node) -> void:
 	check(session.is_routine_update_status("All products up to date"), "up to date is routine")
 	check(session.is_routine_update_status("Checking for updates…"), "checking is routine")
 	check(not session.is_routine_update_status("2 update(s) available"), "an available update is not routine")
-	check(not session.is_routine_update_status("The update tool is not installed. Reinstall the launcher to check for updates."), "an update problem is not routine")
+	check(not session.is_routine_update_status("The update catalog is missing or invalid right now. Try again later."), "an update problem is not routine")
 
 
 func _free_games(session: Node) -> void:
 	check(session.price_is_free({"price_cents": 0}), "a zero price is free")
 	check(session.price_is_free({"data": {"game": {"price_cents": 0, "name": "Retro Snake"}}}), "a zero price inside the listing is free")
 	check(not session.price_is_free({"price_cents": 500}), "a price is not free")
+	var nested := {"asset": {"name": "Legends SRD Tactics", "username": "nextborngames"}, "builds": []}
+	check(session.overview_text(nested, ["name"]) == "Legends SRD Tactics", "the game name is read from under asset")
+	check(session.overview_text(nested, ["username", "developer"]) == "nextborngames", "the owner is read from under asset")
+	check(session.overview_text({"name": "Flat"}, ["name"]) == "Flat", "a flat overview still works")
+	check(session.overview_text({}, ["name"]) == "", "an empty overview has no name")
+	check(session.overview_text({"success": false, "error": "x", "name": "no"}, ["name"]) == "", "a failed overview has no name")
 	check(not session.price_is_free({}), "an empty answer is never free")
 	check(not session.price_is_free({"success": false, "error": "Game not found"}), "a failed lookup is never free")
 	check(not session.price_is_free({"name": "No price field"}), "a listing without a price is never free")
@@ -504,7 +510,25 @@ func _sweep(installs: Node, session: Node, updates: Node, router: Node) -> void:
 	var escaped: Variant = updates._parse("log\n{\"error\": \"say \\\"hi\\\"\"}", 0)
 	check(typeof(escaped) == TYPE_DICTIONARY and str(escaped.get("error", "")).find("hi") >= 0, "json with an escaped quote still parses")
 	check(updates.friendly_update_error("failed to parse JSON: {").find("could not be read") >= 0, "update parse errors are readable")
-	check(updates.friendly_update_error("blazium-cli not found").find("not installed") >= 0, "a missing update tool is explained")
+	# Each cause gets its own words. "not found" from the tool is the catalog, never a missing tool.
+	var missing_text: String = updates.friendly_update_error(updates.CLI_MISSING + "C:/Games")
+	check(missing_text.find("was not found in C:/Games") >= 0 and missing_text.find("Repair") >= 0, "a missing update tool names the folder and the way out")
+	check(updates.update_error_kind("hub manifest not found") == "catalog", "a catalog that is not found is a catalog problem")
+	check(updates.friendly_update_error("hub manifest not found").find("not installed") < 0, "a catalog problem does not blame the install")
+	check(updates.update_error_kind("empty manifest at https://cdn.blazium.online/launcher/launcher.json") == "catalog", "an empty catalog is a catalog problem")
+	check(updates.update_error_kind("HTTP 404 for https://cdn.blazium.online/launcher/launcher.json") == "catalog", "a 404 is a catalog problem")
+	check(updates.update_error_kind("Get \"https://cdn.blazium.online/x\": dial tcp: lookup cdn.blazium.online: no such host") == "network", "no host is a network problem")
+	check(updates.update_error_kind("Get \"https://x\": context deadline exceeded") == "network", "a timeout is a network problem")
+	check(updates.friendly_update_error("dial tcp 1.2.3.4:443: connectex: refused").find("Could not reach") == 0, "a network problem says the service could not be reached")
+	check(updates.update_error_kind("unknown flag: --install-root") == "tool_old", "an unknown flag means an old tool")
+	check(updates.friendly_update_error("unknown flag: --install-root").find("too old") >= 0, "an old tool is named")
+	check(updates.update_error_kind("") == "unknown" and updates.friendly_update_error("Update check skipped").find("No update information") == 0, "nothing at all is said plainly")
+	check(updates.friendly_update_error("CLI exit 2").find("failed") >= 0, "a failed run is said plainly")
+	check(updates.friendly_update_error("something new").find("something new") >= 0, "an unknown reason is shown rather than hidden")
+	var cand: PackedStringArray = updates.cli_candidates("C:/Program Files/Blazium/Games", "Windows")
+	check(cand.size() == 3 and cand[0].ends_with("Games/blazium-cli.exe") and cand[2] == "C:/Program Files/Blazium/blazium-cli.exe", "the shared Blazium folder is the last place for the update tool, got %s" % [cand])
+	check(updates.cli_candidates("D:/dev/engine/bin", "Windows").size() == 2, "an unrelated parent folder is never searched")
+	check(updates.cli_candidates("/opt/blazium/games", "Linux").size() == 2, "Linux looks only in the install folder")
 	check(updates.packaged_update_block("/opt/blazium/games", "Linux") == "Update with your package manager", "a root-owned Linux install points at the package manager")
 	check(updates.update_quit_block(true, false).find("running") >= 0, "a running game delays the update quit")
 	check(updates.update_quit_block(false, false) == "", "an idle launcher can quit for an update")
@@ -546,8 +570,13 @@ func _sweep(installs: Node, session: Node, updates: Node, router: Node) -> void:
 	var echoed := {"n": 0}
 	if not irc.line.is_connected(_count_echo.bind(echoed)):
 		irc.line.connect(_count_echo.bind(echoed))
-	check(not irc.send_privmsg("friend", "hello"), "an unsent chat line is refused")
-	check(int(echoed["n"]) == 0, "an unsent chat line is not echoed")
+	check(irc.send_privmsg("friend", "hello"), "a message while offline is kept for later")
+	check(irc.outbox_size() == 1, "the kept message waits in the outbox")
+	check(int(echoed["n"]) == 0, "a kept message is not echoed as sent")
+	irc._outbox.clear()
+	irc.login_refused = true
+	check(not irc.send_privmsg("friend", "hello"), "a message is refused when chat login was refused")
+	irc.login_refused = false
 	irc._on_line(":irc.blazium.online 904 me :You are banned")
 	check(irc.login_refused and irc._tls == null and irc._retry_msec == 0, "sasl 904 closes chat and does not retry")
 	irc.note_disconnect()
@@ -569,6 +598,36 @@ func _sweep(installs: Node, session: Node, updates: Node, router: Node) -> void:
 			friend_calls += 1
 	check(friend_calls == 1, "friend checks do not fetch on every line")
 	check(session.friend_action_status({"success": false, "error": {"message": "no"}}, false).find("no") >= 0, "decline errors are shown")
+	# Home never opens on an empty hero while some shelf has games.
+	var main_script := load("res://scripts/main.gd")
+	var shelf_rows := [["New", [{"uid": "a"}, {"uid": "b"}]], ["Community", [{"uid": "c"}]]]
+	var with_featured: Dictionary = main_script.hero_split([{"uid": "f1"}, {"uid": "f2"}], shelf_rows)
+	check(str(with_featured["hero"].get("uid")) == "f1" and with_featured["featured"].size() == 1, "the first featured game is the hero")
+	check((with_featured["shelves"][0][1] as Array).size() == 2, "shelves are untouched when something is featured")
+	var no_featured: Dictionary = main_script.hero_split([], shelf_rows)
+	check(str(no_featured["hero"].get("uid")) == "a", "with nothing featured the first shelf game is the hero")
+	check((no_featured["shelves"][0][1] as Array).size() == 1 and no_featured["featured"].is_empty(), "the hero is not shown twice")
+	var nothing: Dictionary = main_script.hero_split([], [["New", []], ["Community", []]])
+	check((nothing["hero"] as Dictionary).is_empty(), "no games anywhere gives no hero")
+	# A game whose owner is not known is asked for with "-", never an empty owner that the router redirects.
+	session._owners = {"known": "ada"}
+	check(session.owner_segment("known") == "ada", "a known owner is used in the listing address")
+	session._owners["unknown-owner-game"] = ""
+	session._scripted = {"get_library": {"success": true, "data": {"library": []}}}
+	session.invalidate_library()
+	check(session.owner_segment("not-seen-anywhere") == "-", "an unknown owner becomes the any-owner segment")
+	session._owners = {}
+	# Removing a friend, or taking back a request, asks the host once and forgets the cached list.
+	session._host_log = []
+	session._friends_loaded = true
+	session._scripted = {"remove_friend": {"success": true, "data": {"removed": true, "username": "ada"}}}
+	var removed: Dictionary = session.remove_friend("  ada ")
+	check(session.ok(removed) and not session._friends_loaded, "a removal succeeds and the friends list is fetched again")
+	check(session._host_log == ["remove_friend"], "a removal is one host call")
+	check(session.friend_removal_status(removed, "ada", false) == "ada is no longer your friend", "a removed friend is named")
+	check(session.friend_removal_status(removed, "ada", true) == "Request to ada taken back", "a request taken back is named")
+	session._scripted = {"remove_friend": {"success": false, "error": {"message": "You're not friends and there's no request"}}}
+	check(session.friend_removal_status(session.remove_friend("bob"), "bob", false).find("not friends") >= 0, "a refused removal shows the service's words")
 	session._scripted = {"get_library": {"success": true, "data": {"library": [{"game_uid": uid, "name": "Sky"}]}}}
 	session.invalidate_library()
 	var friends: Node = root.get_node("Shell")._friends

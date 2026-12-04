@@ -11,6 +11,8 @@ var _scroll: ScrollContainer
 var _pad: MarginContainer
 var _body: VBoxContainer
 var _chrome_box: Control
+var _chat_button: Button
+var _chat_state: Label
 var _sample: Label
 var _nav: Dictionary = {}
 var _actions: HFlowContainer
@@ -159,6 +161,24 @@ func _chrome() -> Control:
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bar.add_child(spacer)
+	_chat_state = Brand.label(IrcClient.state_text(), "Muted")
+	_chat_state.add_theme_font_size_override("font_size", 12)
+	_chat_state.clip_text = true
+	_chat_state.custom_minimum_size = Vector2(120, 0)
+	_chat_state.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	bar.add_child(_chat_state)
+	_chat_button = Brand.button("Chat", "NavLink")
+	_chat_button.custom_minimum_size = Vector2(72, 36)
+	_chat_button.add_theme_font_size_override("font_size", 14)
+	_chat_button.pressed.connect(func () -> void:
+		Shell.open_chat()
+	)
+	bar.add_child(_chat_button)
+	IrcClient.state_changed.connect(func (text: String) -> void:
+		_chat_state.text = text
+	)
+	ChatStore.unread_changed.connect(_on_unread)
+	_on_unread(ChatStore.total_unread())
 	wrap.add_child(bar)
 	var rule := ColorRect.new()
 	rule.color = Brand.LINE
@@ -166,6 +186,13 @@ func _chrome() -> Control:
 	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	wrap.add_child(rule)
 	return wrap
+
+
+func _on_unread(total: int) -> void:
+	if _chat_button == null:
+		return
+	_chat_button.text = "Chat (%d)" % total if total > 0 else "Chat"
+	_chat_button.tooltip_text = "%d unread" % total if total > 0 else "Open chat"
 
 
 func _fit_body() -> void:
@@ -495,12 +522,8 @@ func _home() -> void:
 	if not Session.is_authenticated():
 		_login()
 		return
-	var featured := _shelf_rows("featured")
-	if not featured.is_empty() and featured[0] is Dictionary:
-		_hero(featured[0])
-		if featured.size() > 1:
-			_shelf_grid("Featured", featured.slice(1))
-	var shelves := [
+	var shelves: Array = []
+	for item in [
 		["new", "New"],
 		["recently_updated", "Recently updated"],
 		["made_with_blazium", "Made with Blazium"],
@@ -510,15 +533,36 @@ func _home() -> void:
 		["tools_and_assets", "Tools, mods and assets"],
 		["tonight", "Something for tonight"],
 		["unheard_of", "Unheard of"],
-	]
-	for item in shelves:
-		var rows := _shelf_rows(str(item[0]))
-		if rows.is_empty():
-			continue
-		_shelf_grid(str(item[1]), rows)
+	]:
+		shelves.append([item[1], _shelf_rows(str(item[0]))])
+	var split := hero_split(_shelf_rows("featured"), shelves)
+	var hero: Dictionary = split["hero"]
+	if not hero.is_empty():
+		_hero(hero)
+	var featured: Array = split["featured"]
+	if not featured.is_empty():
+		_shelf_grid("Featured", featured)
+	for item in split["shelves"]:
+		if not (item[1] as Array).is_empty():
+			_shelf_grid(str(item[0]), item[1])
 	if _body.get_child_count() == 0:
-		_body.add_child(Brand.label("Nothing to show right now.", "Muted"))
+		_body.add_child(Brand.label("Nothing to show right now. Search for a game, or check your connection and open Home again.", "Muted"))
 
+
+## The hero and what is left of each shelf. With nothing featured, the first game of the first shelf that
+## has one becomes the hero, so Home never opens on an empty hero while other shelves have games.
+static func hero_split(featured: Array, shelves: Array) -> Dictionary:
+	if not featured.is_empty() and featured[0] is Dictionary:
+		return {"hero": featured[0], "featured": featured.slice(1), "shelves": shelves}
+	var left: Array = []
+	var hero: Dictionary = {}
+	for item in shelves:
+		var rows: Array = item[1]
+		if hero.is_empty() and not rows.is_empty() and rows[0] is Dictionary:
+			hero = rows[0]
+			rows = rows.slice(1)
+		left.append([item[0], rows])
+	return {"hero": hero, "featured": [], "shelves": left}
 
 func _shelf_rows(kind: String) -> Array:
 	var rows := _rows(Session.shelf(kind), ["games", "items"])
@@ -634,6 +678,8 @@ func _profile() -> void:
 	if rows.get_child_count() > 0:
 		card.add_child(rows)
 		_body.add_child(card)
+	if LauncherUpdates:
+		_body.add_child(_cli_panel())
 	_action("Check for updates", func () -> void:
 		if LauncherUpdates:
 			LauncherUpdates.check_and_prompt(true)
@@ -643,6 +689,65 @@ func _profile() -> void:
 	)
 	sign_out.name = "SignOutButton"
 	_body.add_child(sign_out)
+
+
+## Command line tools: what blazium-cli is on this computer and the buttons that install, repair or update it.
+## Install and PATH changes wait for confirm. It never needs an administrator: the copy lives in the person's own folder.
+func _cli_panel() -> Control:
+	var card := Brand.panel()
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 8)
+	card.add_child(column)
+	column.add_child(Brand.label("Command line tools", "Section"))
+	var facts := VBoxContainer.new()
+	facts.add_theme_constant_override("separation", 4)
+	column.add_child(facts)
+	var note := Brand.label("", "Muted")
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(note)
+	var buttons := HFlowContainer.new()
+	buttons.add_theme_constant_override("h_separation", 8)
+	buttons.add_theme_constant_override("v_separation", 8)
+	column.add_child(buttons)
+	var refresh := func () -> void:
+		for child in facts.get_children():
+			facts.remove_child(child)
+			child.queue_free()
+		for text in LauncherUpdates.cli_lines(LauncherUpdates.cli_status()):
+			var fact := Brand.label(text, "Body")
+			fact.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			facts.add_child(fact)
+	refresh.call()
+	var install := _press("Install or repair", "Button", func () -> void:
+		var target := LauncherUpdates.cli_target()
+		Confirm.ask("cli_install", "Install blazium-cli?", "Put blazium-cli in %s, checked against its SHA-256. No administrator is needed." % target, func () -> void:
+			note.text = "Installing blazium-cli…"
+			var result: Dictionary = await LauncherUpdates.install_cli()
+			note.text = "blazium-cli %s installed." % str(result.get("version", "")) if bool(result.get("ok", false)) else str(result.get("error", "Install failed"))
+			refresh.call()
+		)
+	)
+	install.name = "CliInstallButton"
+	buttons.add_child(install)
+	var update := _press("Update", "Button", func () -> void:
+		note.text = "Checking for a newer blazium-cli…"
+		var result: Dictionary = await LauncherUpdates.update_cli()
+		note.text = str(result.get("message", "blazium-cli is ready.")) if bool(result.get("ok", false)) else str(result.get("error", "Update failed"))
+		refresh.call()
+	)
+	update.name = "CliUpdateButton"
+	buttons.add_child(update)
+	var path_button := _press("Add to PATH", "Button", func () -> void:
+		var target := LauncherUpdates.cli_target()
+		Confirm.ask("cli_path", "Add blazium-cli to your PATH?", "Add %s to your own PATH so a terminal finds blazium-cli by name. Other users are not changed." % target.get_base_dir(), func () -> void:
+			var result := LauncherUpdates.add_cli_to_path()
+			note.text = str(result.get("message", "")) if bool(result.get("ok", false)) else str(result.get("error", "Could not change your PATH."))
+			refresh.call()
+		)
+	)
+	path_button.name = "CliPathButton"
+	buttons.add_child(path_button)
+	return card
 
 
 func _search(query: String) -> void:

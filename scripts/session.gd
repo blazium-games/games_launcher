@@ -196,8 +196,10 @@ func call_host(method: String, args: Array = []) -> Dictionary:
 			return scripted
 		return {}
 	var host := _host()
-	if host == null or not host.has_method(method):
+	if host == null:
 		return {"success": false, "error": {"message": "The Blazium host is not available. Reinstall the launcher."}}
+	if not host.has_method(method):
+		return {"success": false, "error": {"message": "This version of the launcher cannot do that yet. Update the launcher and try again."}}
 	var result = host.callv(method, args)
 	if result is Dictionary:
 		note_session_expired(result)
@@ -336,7 +338,7 @@ func write_review(game_uid: String, enjoyed: bool, quality: int, with_friends: b
 	return payload(call_host("write_review", [game_uid, enjoyed, quality, with_friends, text]))
 
 
-const GAME_MISMATCH_TEXT := "The launcher cannot do that for this game right now. Use the report button inside the game, or write to the developer from the game page on blazium.games."
+const GAME_MISMATCH_TEXT := "This version of the launcher can only report bugs for the game it is connected to. Update the launcher, or use the report button inside the game."
 
 
 func report_bug(game_uid: String, message: String) -> Dictionary:
@@ -367,6 +369,20 @@ func send_friend_request(username: String) -> Dictionary:
 
 func respond_friend_request(request_uid: String, accept: bool) -> Dictionary:
 	return payload(call_host("respond_friend_request", [request_uid, accept]))
+
+
+## Removes a friend, or takes back a request that has not been answered. The service treats both the same.
+func remove_friend(username: String) -> Dictionary:
+	var result := payload(call_host("remove_friend", [username.strip_edges()]))
+	if ok(result):
+		_friends_loaded = false
+	return result
+
+
+func friend_removal_status(result: Dictionary, username: String, was_request: bool) -> String:
+	if ok(result):
+		return "Request to %s taken back" % username if was_request else "%s is no longer your friend" % username
+	return error_text(result)
 
 
 func irc_session() -> Dictionary:
@@ -400,13 +416,19 @@ func owner_name(game_uid: String) -> String:
 	return str(_owners.get(game_uid, ""))
 
 
+## The owner part of a listing address. The service accepts "-" when only the game uid is known, so a game the launcher has not seen in a search or the library still opens instead of being redirected.
+func owner_segment(game_uid: String) -> String:
+	var name := owner_name(game_uid)
+	return name if name != "" else "-"
+
+
 func listing(game_uid: String) -> Dictionary:
 	invalidate_library()
 	var lib := library()
 	var owned := _uid_in_library(lib, game_uid)
 	var seconds := _seconds_in_library(lib, game_uid)
 	var overview_body := overview(game_uid)
-	var owner := str(overview_body.get("username", overview_body.get("developer", "")))
+	var owner := overview_text(overview_body, ["username", "developer"])
 	if owner != "":
 		remember_owner(game_uid, owner)
 	return {
@@ -418,16 +440,37 @@ func listing(game_uid: String) -> Dictionary:
 	}
 
 
+## The first non-empty text among keys, at the top of an overview or under asset, game, overview or data.
+func overview_text(body: Dictionary, keys: Array) -> String:
+	if body.is_empty() or not ok(body):
+		return ""
+	var found: Variant = _find_text(body, keys)
+	return "" if found == null else str(found).strip_edges()
+
+
+func _find_text(node: Variant, keys: Array) -> Variant:
+	if not (node is Dictionary):
+		return null
+	for key in keys:
+		if node.has(key) and node[key] != null and str(node[key]).strip_edges() != "":
+			return node[key]
+	for nest in ["asset", "game", "overview", "data"]:
+		var inner: Variant = _find_text(node.get(nest), keys)
+		if inner != null:
+			return inner
+	return null
+
+
 func overview(game_uid: String) -> Dictionary:
 	if ui_preview and _preview != null:
 		return _preview.overview(game_uid)
-	return payload(call_host("get_game_overview", [owner_name(game_uid), game_uid]))
+	return payload(call_host("get_game_overview", [owner_segment(game_uid), game_uid]))
 
 
 func changelog(game_uid: String) -> Dictionary:
 	if ui_preview and _preview != null:
 		return _preview.changelog(game_uid)
-	return payload(call_host("get_game_changelog", [owner_name(game_uid), game_uid]))
+	return payload(call_host("get_game_changelog", [owner_segment(game_uid), game_uid]))
 
 
 func play_seconds(game_uid: String) -> int:
@@ -801,7 +844,7 @@ func game_title(game_uid: String) -> String:
 				_titles[uid] = title
 				return title
 	var body := overview(uid)
-	var name := str(body.get("name", "")).strip_edges()
+	var name := overview_text(body, ["name"])
 	if name != "" and name != uid:
 		_titles[uid] = name
 		return name

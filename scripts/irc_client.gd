@@ -1,14 +1,27 @@
 extends Node
 ## IRC over ircs://irc.blazium.online:6697. SASL PLAIN uses the short-lived token, not the site JWT.
+## One connection serves the whole signed-in session: it opens after sign-in, stays up while nobody has a
+## chat window open, and closes on sign-out. Windows, pages and tools only subscribe to it.
 
 signal line(channel: String, nick: String, text: String, at: int)
 signal status(text: String)
+## The connection in words: Connected, Connecting, Reconnecting in 3 s, and so on.
+signal state_changed(text: String)
 signal invite(from_nick: String, game_uid: String)
 signal joined(channel: String)
 
 const IDLE_MS := 90000
 const MAX_TABS := 20
 const CONNECT_MS := 15000
+## A quiet connection is asked it is still there every 30 s. No answer or data within 15 s ends it.
+const PING_EVERY_MS := 30000
+const PONG_WAIT_MS := 15000
+## The server allows 10 channel joins in 20 s. Joining stays under that.
+const JOIN_BURST := 8
+const JOIN_WINDOW_MS := 20000
+const OUTBOX_MAX := 50
+const OUTBOX_MS := 60000
+const OUTBOX_PACE_MS := 300
 
 var connected: bool = false
 var login_refused: bool = false
@@ -28,21 +41,44 @@ var _active_joins: Array[String] = []
 var _attempt: int = 0
 var _retry_msec: int = 0
 var _last_rx_ms: int = 0
+var _ping_sent_ms: int = 0
+var _join_times: Array = []
+var _outbox: Array = []
+var _last_out_ms: int = 0
+var _state_shown: String = ""
 
 
 func _ready() -> void:
-	Session.authenticated.connect(func () -> void:
-		login_refused = false
-	)
+	Session.authenticated.connect(begin_session)
 	Session.signed_out.connect(sign_out)
+	# Chat is on for the whole session, so a launcher that starts already signed in connects too.
+	if Session.is_authenticated():
+		call_deferred("begin_session")
+
+
+## Starts the one connection for a signed-in session, in the background.
+func begin_session() -> void:
+	login_refused = false
+	connect_session()
+
+
+## Opens the connection unless one is open, opening, or already waiting to retry.
+func ensure_connected() -> void:
+	connect_session()
+
+
+func is_busy() -> bool:
+	return connected or _tls != null or _tcp != null or _retry_msec > 0
 
 
 func connect_session() -> void:
-	if login_refused or connected or _tls != null or _tcp != null:
+	if login_refused or connected or _tls != null or _tcp != null or _retry_msec > 0:
 		return
 	var session := Session.irc_session()
 	nick = str(session.get("username", ""))
 	_token = str(session.get("token", ""))
+	if nick != "" and not _token.is_empty():
+		ChatStore.set_account(nick)
 	var host := str(session.get("host", "irc.blazium.online"))
 	var port := int(session.get("port", 6697))
 	if nick.is_empty() or _token.is_empty():
@@ -64,6 +100,8 @@ func connect_session() -> void:
 
 
 func _process(_delta: float) -> void:
+	_update_state()
+	_expire_outbox(Time.get_ticks_msec())
 	if _tcp != null and _tls == null:
 		_tcp.poll()
 		var tcp_status := _tcp.get_status()
@@ -92,9 +130,17 @@ func _process(_delta: float) -> void:
 		if Time.get_ticks_msec() - _started_ms > CONNECT_MS:
 			note_disconnect()
 		return
-	if connected and idle_timed_out(_last_rx_ms, Time.get_ticks_msec(), IDLE_MS):
-		note_disconnect()
-		return
+	if connected:
+		var now := Time.get_ticks_msec()
+		match keepalive_action(now, _last_rx_ms, _ping_sent_ms, PING_EVERY_MS, PONG_WAIT_MS):
+			"ping":
+				_ping_sent_ms = now
+				_send("PING :launcher")
+			"dead":
+				note_disconnect()
+				return
+		_pump_joins(now)
+		_pump_outbox(now)
 	var available := _tls.get_available_bytes()
 	if available <= 0:
 		return
@@ -114,40 +160,128 @@ func _register() -> void:
 	_send("AUTHENTICATE PLAIN")
 
 
+## Asks for a game's chat. The join is remembered for the account, so it returns after a reconnect and
+## after a restart, and it is sent at a pace the server allows.
 func join_game(game_uid: String) -> void:
-	var command := game_join_line(game_uid)
-	if command.is_empty():
+	var uid := game_uid.strip_edges().to_lower()
+	if game_join_line(uid).is_empty():
 		return
-	connect_session()
-	if connected and registered:
-		_send(command)
-		if not _active_joins.has(game_uid):
-			_active_joins.append(game_uid)
-	elif not _pending_joins.has(game_uid):
-		_pending_joins.append(game_uid)
+	ChatStore.want_game(uid)
+	if not _active_joins.has(uid) and not _pending_joins.has(uid):
+		_pending_joins.append(uid)
+	ensure_connected()
+	_pump_joins(Time.get_ticks_msec())
 
 
 func part_game(game_uid: String) -> void:
-	_pending_joins.erase(game_uid)
-	_active_joins.erase(game_uid)
-	var command := game_part_line(game_uid)
+	var uid := game_uid.strip_edges().to_lower()
+	ChatStore.unwant_game(uid)
+	_pending_joins.erase(uid)
+	_active_joins.erase(uid)
+	var command := game_part_line(uid)
 	if command.is_empty():
 		return
 	_send(command)
 
 
-func send_privmsg(target: String, text: String) -> bool:
+## True while fewer than `burst` joins were sent in the last `window` ms.
+func join_allowed(times: Array, now: int, burst: int, window: int) -> bool:
+	var recent := 0
+	for t in times:
+		if now - int(t) < window:
+			recent += 1
+	return recent < burst
+
+
+func _pump_joins(now: int) -> void:
+	if not (connected and registered) or _pending_joins.is_empty():
+		return
+	_join_times = _join_times.filter(func (t: Variant) -> bool: return now - int(t) < JOIN_WINDOW_MS)
+	while not _pending_joins.is_empty() and join_allowed(_join_times, now, JOIN_BURST, JOIN_WINDOW_MS):
+		var uid: String = _pending_joins.pop_front()
+		_send("GAMEJOIN %s" % uid)
+		_join_times.append(now)
+		if not _active_joins.has(uid):
+			_active_joins.append(uid)
+
+
+## Sends a message, or keeps it until the connection is back. The result says which happened.
+func send_message(target: String, text: String) -> Dictionary:
 	var command := privmsg_line(target, text)
 	if command.is_empty():
-		return false
-	if not connected or _tls == null:
-		status.emit("Not connected; message was not sent")
-		return false
-	_send(command)
+		return {"ok": false, "queued": false, "error": "There is nothing to send, or the name is not valid."}
 	var clean := command.substr(command.find(" :") + 2)
-	line.emit(target, nick, clean, int(Time.get_unix_time_from_system()))
-	return true
+	var key := _key_for(target, true)
+	if key == "":
+		if target.begins_with("#"):
+			return {"ok": false, "queued": false, "error": "That game chat is not open."}
+		return {"ok": false, "queued": false, "error": ChatStore.limit_text(false)}
+	var now_unix := int(Time.get_unix_time_from_system())
+	if connected and registered and _tls != null:
+		_send(command)
+		ChatStore.add_line(key, nick, clean, now_unix, true)
+		line.emit(target, nick, clean, now_unix)
+		return {"ok": true, "queued": false}
+	if login_refused or _outbox.size() >= OUTBOX_MAX:
+		return {"ok": false, "queued": false, "error": "Chat is not connected, so the message was not sent."}
+	var id := ChatStore.add_line(key, nick, clean, now_unix, true, "chat", "sending")
+	_outbox.append({"target": target, "text": clean, "key": key, "id": id, "at_ms": Time.get_ticks_msec(), "command": command})
+	ensure_connected()
+	status.emit("Chat is reconnecting. Your message will be sent when it is back.")
+	return {"ok": true, "queued": true}
 
+
+func send_privmsg(target: String, text: String) -> bool:
+	return bool(send_message(target, text).get("ok", false))
+
+
+func outbox_size() -> int:
+	return _outbox.size()
+
+
+## Sends kept messages once the connection is up, one every 300 ms.
+func _pump_outbox(now: int) -> void:
+	if _outbox.is_empty() or not (connected and registered) or now - _last_out_ms < OUTBOX_PACE_MS:
+		return
+	var item: Dictionary = _outbox.pop_front()
+	_last_out_ms = now
+	_send(str(item["command"]))
+	ChatStore.set_line_state(str(item["key"]), int(item["id"]), "sent")
+
+
+## A message that waited a minute is given up on, and the conversation says so.
+func _expire_outbox(now: int) -> void:
+	while not _outbox.is_empty() and now - int(_outbox[0]["at_ms"]) >= OUTBOX_MS:
+		var item: Dictionary = _outbox.pop_front()
+		var key := str(item["key"])
+		ChatStore.set_line_state(key, int(item["id"]), "failed")
+		ChatStore.add_line(key, "", "Not sent. Chat was not connected for a minute. Send it again.", int(Time.get_unix_time_from_system()), false, "system")
+
+
+## `ping` when the connection has been quiet for `every` ms, `dead` when a ping got no answer and no
+## other data came within `wait` ms, `none` otherwise. Any data counts as an answer.
+func keepalive_action(now: int, last_rx: int, ping_sent: int, every: int, wait: int) -> String:
+	if ping_sent > 0 and last_rx < ping_sent:
+		return "dead" if now - ping_sent >= wait else "none"
+	if last_rx > 0 and now - last_rx >= every:
+		return "ping"
+	return "none"
+
+
+## The conversation a target belongs to. A private chat is opened on first use; a game channel is not.
+func _key_for(target: String, create: bool) -> String:
+	if target.begins_with("#"):
+		return ChatStore.key_for_channel(target)
+	var key := ChatStore.key_friend(target)
+	if ChatStore.has(key):
+		return key
+	if not create:
+		return ""
+	var made := ChatStore.open(key, target.strip_edges().to_lower(), false)
+	if not bool(made.get("ok", false)):
+		status.emit(str(made.get("error", "")))
+		return ""
+	return key
 
 func send_invite(username: String, game_uid: String) -> bool:
 	if not target_ok(username) or not UriRouter.valid_uid(game_uid):
@@ -167,6 +301,7 @@ func _finish_login() -> void:
 	connected = true
 	_attempt = 0
 	_retry_msec = 0
+	_ping_sent_ms = 0
 	_last_rx_ms = Time.get_ticks_msec()
 	_send("CAP END")
 	status.emit("Connected as %s" % nick)
@@ -175,11 +310,11 @@ func _finish_login() -> void:
 ## The server accepted the nick. Only now can a game channel be joined.
 func _on_registered() -> void:
 	registered = true
-	for uid in _pending_joins:
-		_send("GAMEJOIN %s" % uid)
-		if not _active_joins.has(uid):
-			_active_joins.append(uid)
-	_pending_joins.clear()
+	# Game chats the account had open come back; they are sent at the pace the server allows.
+	for uid in ChatStore.wanted_games():
+		if not _active_joins.has(uid) and not _pending_joins.has(uid):
+			_pending_joins.append(uid)
+	_pump_joins(Time.get_ticks_msec())
 
 
 ## Signing out ends chat too: close the connection and stop the retries until someone signs in.
@@ -191,6 +326,9 @@ func sign_out() -> void:
 		_tcp.disconnect_from_host()
 	_active_joins.clear()
 	_pending_joins.clear()
+	_outbox.clear()
+	_join_times.clear()
+	ChatStore.clear()
 	note_disconnect()
 
 
@@ -209,6 +347,7 @@ func note_disconnect() -> void:
 	registered = false
 	_cap_sent = false
 	_sasl_sent = false
+	_ping_sent_ms = 0
 	_raw = PackedByteArray()
 	if _tcp != null:
 		_tcp.disconnect_from_host()
@@ -386,7 +525,12 @@ func _on_line(raw: String) -> void:
 		if who.contains("!"):
 			who = who.substr(0, who.find("!"))
 		if who.to_lower() == nick.to_lower():
+			bind_joined_channel(ChatStore.convs, channel)
 			joined.emit(channel)
+		return
+	var refusal := send_refusal(parsed)
+	if not refusal.is_empty():
+		_show_refusal(refusal)
 		return
 	if command != "PRIVMSG" or params.size() < 2 or not raw.begins_with(":"):
 		return
@@ -395,15 +539,23 @@ func _on_line(raw: String) -> void:
 	var from_nick := prefix.substr(0, bang) if bang > 0 else prefix
 	var target := str(params[0])
 	var text := str(params[1])
+	var now_unix := int(Time.get_unix_time_from_system())
 	if text.begins_with("PLAY:"):
 		var uid := accept_play_invite(target, from_nick, text, Session.is_friend(from_nick))
 		if uid != "":
 			invite.emit(from_nick, uid)
-		var where := from_nick if target == nick else target
-		line.emit(where, from_nick, text, int(Time.get_unix_time_from_system()))
+			var invite_key := _key_for(from_nick, true)
+			if invite_key != "":
+				var title := Session.game_title(uid)
+				ChatStore.add_line(invite_key, from_nick, play_invite_line(from_nick, title), now_unix, false, "invite", "sent", {"uid": uid}, true)
 		return
 	var where := from_nick if target == nick else target
-	line.emit(where, from_nick, text, int(Time.get_unix_time_from_system()))
+	line.emit(where, from_nick, text, now_unix)
+	var key := _key_for(where, true)
+	if key == "":
+		return
+	var mention := nick != "" and text.to_lower().contains(nick.to_lower())
+	ChatStore.add_line(key, from_nick, text, now_unix, false, "chat", "sent", {}, mention or not where.begins_with("#"))
 
 
 func play_invite_uid(channel: String, text: String, friend: bool) -> String:
@@ -494,3 +646,65 @@ func play_invite_label(title: String) -> String:
 
 func play_invite_line(who: String, title: String) -> String:
 	return "%s invited you to play %s" % [who, play_invite_label(title)]
+
+
+## What the server said no to, as `{target, text}`, or an empty dictionary for anything else. Only
+## numerics from the server itself count; a person cannot fake one in chat.
+func send_refusal(parsed: Dictionary) -> Dictionary:
+	var prefix := str(parsed.get("prefix", ""))
+	if prefix.contains("!") or prefix.is_empty():
+		return {}
+	var command := str(parsed.get("command", ""))
+	var params: Array = parsed.get("params", [])
+	if params.size() < 2:
+		return {}
+	var target := str(params[1])
+	var reason := str(params[params.size() - 1]).strip_edges()
+	match command:
+		"401":
+			return {"target": target, "text": "%s is not online, so the message was not delivered." % target}
+		"403":
+			return {"target": target, "text": "%s is not a chat that exists." % target}
+		"404":
+			return {"target": target, "text": "The message to %s was not delivered. %s" % [target, reason]}
+		"442":
+			return {"target": target, "text": "You are not in %s." % target}
+		"477", "531":
+			return {"target": target, "text": "%s is not taking messages from you. %s" % [target, reason]}
+		"482":
+			return {"target": target, "text": "You are not allowed to do that in %s." % target}
+		"411", "412":
+			return {"target": target, "text": "There was nothing to send."}
+	return {}
+
+
+func _show_refusal(refusal: Dictionary) -> void:
+	var target := str(refusal.get("target", ""))
+	var text := str(refusal.get("text", ""))
+	var key := _key_for(target, false) if target != "" else ""
+	if key != "":
+		ChatStore.add_line(key, "", text, int(Time.get_unix_time_from_system()), false, "system")
+	status.emit(text)
+
+
+## The connection in words, for the label next to the Chat button.
+func state_text() -> String:
+	if not Session.is_authenticated():
+		return "Signed out"
+	if login_refused:
+		return "Chat is off for this sign-in"
+	if connected and registered:
+		return "Connected"
+	if connected or _tls != null or _tcp != null:
+		return "Connecting"
+	if _retry_msec > 0:
+		var left := ceili(maxf(0.0, float(_retry_msec - Time.get_ticks_msec()) / 1000.0))
+		return "Reconnecting in %d s" % maxi(1, left)
+	return "Connecting"
+
+
+func _update_state() -> void:
+	var text := state_text()
+	if text != _state_shown:
+		_state_shown = text
+		state_changed.emit(text)

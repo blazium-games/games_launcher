@@ -10,8 +10,8 @@ var _invite_send: Button
 
 
 func _ready() -> void:
-	min_size = Vector2i(420, 480)
-	size = Vector2i(480, 640)
+	min_size = Vector2i(520, 480)
+	size = Vector2i(560, 640)
 	Brand.install(self)
 	title = "Friends"
 	close_requested.connect(hide)
@@ -27,10 +27,16 @@ func _ready() -> void:
 	root.add_theme_constant_override("margin_top", 16)
 	root.add_theme_constant_override("margin_bottom", 16)
 	add_child(root)
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	root.add_child(scroll)
 	_box = VBoxContainer.new()
 	_box.add_theme_constant_override("separation", 10)
-	root.add_child(_box)
+	_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(_box)
 	_status = Brand.label("", "Muted")
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_box.add_child(_status)
 	var row := HBoxContainer.new()
 	_box.add_child(row)
@@ -82,7 +88,7 @@ func refresh() -> void:
 	_section("Sent", outgoing.size())
 	for row in outgoing:
 		if row is Dictionary:
-			_box.add_child(_label("Waiting for %s to answer" % str(row.get("username", ""))))
+			_outgoing(row)
 	if outgoing.is_empty():
 		_empty("You have no requests waiting.")
 	var mine := _rows(friends, ["friends"])
@@ -99,7 +105,7 @@ func refresh() -> void:
 			var who := str(row.get("username", row.get("name", "")))
 			var game := str(row.get("game_name", row.get("name", "")))
 			if who != "":
-				_box.add_child(_label("%s is playing %s" % [who, game]))
+				_box.add_child(_wrapped("%s is playing %s" % [who, game]))
 	if now_playing.is_empty():
 		_empty("None of your friends are playing right now.")
 
@@ -108,7 +114,9 @@ func _request(row: Dictionary) -> void:
 	var username := str(row.get("username", ""))
 	var uid := str(row.get("uid", row.get("request_uid", "")))
 	var line := HBoxContainer.new()
-	line.add_child(_label(username))
+	var request_name := _trimmed(username, "Body", 60)
+	request_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	line.add_child(request_name)
 	var yes := Brand.button("Accept", "PrimaryButton")
 	yes.pressed.connect(func () -> void:
 		var result := Session.respond_friend_request(uid, true)
@@ -128,14 +136,36 @@ func _request(row: Dictionary) -> void:
 	_box.add_child(line)
 
 
+func _outgoing(row: Dictionary) -> void:
+	var username := str(row.get("username", ""))
+	if username.is_empty():
+		return
+	var line := HBoxContainer.new()
+	line.add_theme_constant_override("separation", 10)
+	var waiting := _trimmed("Waiting for %s to answer" % username, "Body", 60)
+	waiting.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	line.add_child(waiting)
+	var cancel := Brand.button("Cancel request")
+	cancel.pressed.connect(func () -> void:
+		Confirm.ask("unfriend", "Cancel the request to %s?" % username, "%s will no longer see your friend request. You can send a new one later." % username, func () -> void:
+			var result := Session.remove_friend(username)
+			_status.text = Session.friend_removal_status(result, username, true)
+			refresh()
+		)
+	)
+	line.add_child(cancel)
+	_box.add_child(line)
+
+
 func _friend(row: Dictionary, _playing: Dictionary) -> void:
 	var username := str(row.get("username", row.get("name", "")))
 	if username.is_empty():
 		return
 	var line := HBoxContainer.new()
 	line.add_theme_constant_override("separation", 10)
-	var name_label := _label(username)
-	name_label.custom_minimum_size = Vector2(110, 0)
+	var name_label := _trimmed(username, "Body", 90)
+	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_label.size_flags_stretch_ratio = 0.8
 	line.add_child(name_label)
 	var presence: Variant = row.get("presence", {})
 	var state := ""
@@ -146,7 +176,7 @@ func _friend(row: Dictionary, _playing: Dictionary) -> void:
 		if game is Dictionary:
 			game_name = str(game.get("name", ""))
 	var where := game_name if game_name != "" else state
-	var presence_label := _label(where if where != "" else "offline", "Muted")
+	var presence_label := _trimmed(where if where != "" else "offline", "Muted", 50)
 	presence_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	line.add_child(presence_label)
 	var chat := Brand.button("Chat")
@@ -159,6 +189,15 @@ func _friend(row: Dictionary, _playing: Dictionary) -> void:
 		_invite(username)
 	)
 	line.add_child(invite)
+	var remove := Brand.button("Remove")
+	remove.pressed.connect(func () -> void:
+		Confirm.ask("unfriend", "Remove %s?" % username, "%s will be removed from your friends. You can send a new request later." % username, func () -> void:
+			var result := Session.remove_friend(username)
+			_status.text = Session.friend_removal_status(result, username, false)
+			refresh()
+		)
+	)
+	line.add_child(remove)
 	_box.add_child(line)
 
 
@@ -169,6 +208,9 @@ func _invite(username: String) -> void:
 		return
 	_clear_invite_picker()
 	var pick := OptionButton.new()
+	pick.clip_text = true
+	pick.fit_to_longest_item = false
+	pick.custom_minimum_size = Vector2(120, 40)
 	for row in games:
 		if row is Dictionary:
 			var title := str(row.get("name", "")).strip_edges()
@@ -220,13 +262,33 @@ func _section(title: String, count: int = -1) -> void:
 
 
 func _empty(text: String) -> void:
-	_box.add_child(_label(text, "Muted"))
+	_box.add_child(_wrapped(text, "Muted"))
 
 
 func _label(text: String, variation: String = "Body") -> Label:
 	var label := Brand.label(text, variation)
 	label.autowrap_mode = TextServer.AUTOWRAP_OFF
 	label.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	return label
+
+
+## A label that takes the full row width and wraps, for sentences that can be long.
+func _wrapped(text: String, variation: String = "Body") -> Label:
+	var label := _label(text, variation)
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return label
+
+
+## A label that gives way to its row: long text is cut with an ellipsis and the full text is its tooltip.
+func _trimmed(text: String, variation: String, min_width: float) -> Label:
+	var label := _label(text, variation)
+	label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	label.clip_text = true
+	label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	label.custom_minimum_size = Vector2(min_width, 0)
+	label.tooltip_text = text
+	label.mouse_filter = Control.MOUSE_FILTER_PASS
 	return label
 
 

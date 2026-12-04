@@ -39,6 +39,7 @@ SCRIPTS = [
     "res://tests/behavior.gd",
     "res://tests/login_page.gd",
     "res://tests/mod_launch_overwrite.gd",
+    "res://tests/store_media.gd",
 ]
 
 

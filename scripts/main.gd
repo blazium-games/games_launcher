@@ -2,6 +2,7 @@ extends Control
 ## Player pages. A link opens a page; buying, topping up, and redeeming wait for confirm.
 
 const Brand := preload("res://scripts/brand.gd")
+const StoreInfo := preload("res://scripts/store_info.gd")
 
 var _status: Label
 var _title: Label
@@ -678,7 +679,7 @@ func _listing(uid: String, launch_if_owned: bool) -> void:
 	var dev := str(_field(body, ["username", "developer"]))
 	var summary := str(_field(body, ["summary", "description", "tagline"]))
 	var wide := _content_width() >= 900.0
-	_body.add_child(Brand.cover(name, 240 if wide else 168))
+	_body.add_child(Brand.cover(name, 240 if wide else 168, false, StoreInfo.cover_url(body)))
 	var details := VBoxContainer.new()
 	details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	details.add_theme_constant_override("separation", 14)
@@ -705,8 +706,202 @@ func _listing(uid: String, launch_if_owned: bool) -> void:
 		_body.add_child(buy)
 	_editions(body, details if wide else _body)
 	_changelog(uid, body, snap.get("changelog", {}), details if wide else _body)
+	_game_extras(uid, body, details if wide else _body)
 	if (owned or bool(snap.get("free", false))) and launch_if_owned and Installs.is_installed(uid):
 		Installs.launch(uid)
+
+
+## Screenshots, the facts a person decides on, tags, similar games, and links. The screenshots in the
+## overview show at once; the rest arrives from the public store a moment later and fills in below.
+func _game_extras(uid: String, body: Dictionary, parent: Node) -> void:
+	var shots := StoreInfo.gallery(body)
+	var gallery_slot := VBoxContainer.new()
+	gallery_slot.name = "GameGallery"
+	parent.add_child(gallery_slot)
+	if not shots.is_empty():
+		gallery_slot.add_child(_gallery_strip(shots))
+	var facts_slot := VBoxContainer.new()
+	facts_slot.name = "GameFacts"
+	facts_slot.add_theme_constant_override("separation", 12)
+	parent.add_child(facts_slot)
+	var links_slot := VBoxContainer.new()
+	links_slot.name = "GameLinks"
+	links_slot.add_theme_constant_override("separation", 8)
+	parent.add_child(links_slot)
+	var held: Dictionary = {"details": {}}
+	Images.details(uid, func (doc: Dictionary) -> void:
+		if not is_instance_valid(facts_slot) or doc.is_empty():
+			return
+		held["details"] = doc
+		if shots.is_empty():
+			var more := StoreInfo.gallery(doc)
+			if not more.is_empty():
+				gallery_slot.add_child(_gallery_strip(more))
+		_fill_facts(facts_slot, doc)
+	)
+	Images.press(uid, func (doc: Dictionary) -> void:
+		if not is_instance_valid(links_slot):
+			return
+		_fill_links(links_slot, held["details"], doc)
+	)
+
+
+func _gallery_strip(shots: Array) -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	box.add_child(_heading("Screenshots"))
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(0, 112)
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.name = "GalleryScroll"
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	scroll.add_child(row)
+	for i in shots.size():
+		var thumb := Brand.cover("", 96, false, str(shots[i]))
+		thumb.custom_minimum_size = Vector2(170, 96)
+		thumb.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		thumb.mouse_filter = Control.MOUSE_FILTER_STOP
+		thumb.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		thumb.name = "Shot%d" % i
+		var index := i
+		thumb.gui_input.connect(func (event: InputEvent) -> void:
+			if event is InputEventMouseButton and (event as InputEventMouseButton).pressed and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+				_view_shot(shots, index)
+		)
+		row.add_child(thumb)
+	box.add_child(scroll)
+	return box
+
+
+## A screenshot at full size in its own window, with Previous and Next and the arrow keys.
+func _view_shot(shots: Array, start: int) -> void:
+	var win := Window.new()
+	win.title = "Screenshot"
+	win.size = Vector2i(960, 600)
+	win.min_size = Vector2i(480, 320)
+	var back := ColorRect.new()
+	back.color = Brand.BG
+	back.set_anchors_preset(Control.PRESET_FULL_RECT)
+	win.add_child(back)
+	var column := VBoxContainer.new()
+	column.set_anchors_preset(Control.PRESET_FULL_RECT)
+	win.add_child(column)
+	var view := TextureRect.new()
+	view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	view.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	column.add_child(view)
+	var bar := HBoxContainer.new()
+	bar.alignment = BoxContainer.ALIGNMENT_CENTER
+	var note := Brand.label("", "Muted")
+	var state := {"index": clampi(start, 0, shots.size() - 1)}
+	var reload := func () -> void:
+		var i := int(state["index"])
+		win.title = "Screenshot %d of %d" % [i + 1, shots.size()]
+		view.texture = null
+		note.text = "Loading..."
+		Images.fetch(str(shots[i]), func (texture: Texture2D) -> void:
+			if not is_instance_valid(view) or int(state["index"]) != i:
+				return
+			view.texture = texture
+			note.text = "" if texture != null else "This picture could not be loaded."
+		)
+	var step := func (by: int) -> void:
+		state["index"] = (int(state["index"]) + by + shots.size()) % shots.size()
+		reload.call()
+	var prev := Brand.button("Previous")
+	prev.pressed.connect(func () -> void: step.call(-1))
+	var next := Brand.button("Next")
+	next.pressed.connect(func () -> void: step.call(1))
+	bar.add_child(prev)
+	bar.add_child(note)
+	bar.add_child(next)
+	column.add_child(bar)
+	win.window_input.connect(func (event: InputEvent) -> void:
+		if event.is_action_pressed("ui_left"):
+			step.call(-1)
+		elif event.is_action_pressed("ui_right"):
+			step.call(1)
+		elif event.is_action_pressed("ui_cancel"):
+			win.queue_free()
+	)
+	win.close_requested.connect(win.queue_free)
+	add_child(win)
+	win.popup_centered()
+	reload.call()
+
+
+func _fill_facts(slot: VBoxContainer, doc: Dictionary) -> void:
+	var rows := StoreInfo.facts(doc)
+	if not rows.is_empty():
+		var card := Brand.panel()
+		var grid := GridContainer.new()
+		grid.columns = 2
+		grid.add_theme_constant_override("h_separation", 16)
+		grid.add_theme_constant_override("v_separation", 6)
+		for row in rows:
+			var key := Brand.label(str(row[0]), "Muted")
+			key.custom_minimum_size = Vector2(150, 0)
+			key.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+			grid.add_child(key)
+			var value := Brand.label(str(row[1]), "Body")
+			value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			grid.add_child(value)
+		card.add_child(grid)
+		slot.add_child(card)
+	var tags := StoreInfo.tags(doc)
+	if not tags.is_empty():
+		var flow := HFlowContainer.new()
+		flow.add_theme_constant_override("h_separation", 6)
+		flow.add_theme_constant_override("v_separation", 6)
+		for tag in tags:
+			flow.add_child(Brand.status_pill(str(tag), "muted"))
+		slot.add_child(flow)
+	var similar := StoreInfo.similar(doc)
+	if not similar.is_empty():
+		slot.add_child(_heading("Similar games"))
+		var flow := HFlowContainer.new()
+		flow.add_theme_constant_override("h_separation", 8)
+		for item in similar:
+			var other := str(item["uid"])
+			flow.add_child(_press(str(item["name"]), "Button", func () -> void:
+				Shell.show_listing(other, false)
+			))
+		slot.add_child(flow)
+
+
+func _fill_links(slot: VBoxContainer, details_doc: Dictionary, press_doc: Dictionary) -> void:
+	var trailer := StoreInfo.trailer_url(press_doc)
+	var row := HFlowContainer.new()
+	row.add_theme_constant_override("h_separation", 8)
+	row.add_theme_constant_override("v_separation", 8)
+	if trailer != "":
+		var watch := _press("Watch trailer", "Button", func () -> void:
+			_open_link("the trailer", trailer)
+		)
+		watch.name = "WatchTrailer"
+		row.add_child(watch)
+	for link in StoreInfo.links(details_doc, press_doc):
+		var label := str(link["label"])
+		var url := str(link["url"])
+		row.add_child(_press(label, "QuietButton", func () -> void:
+			_open_link(label, url)
+		))
+	if row.get_child_count() > 0:
+		slot.add_child(row)
+
+
+## Links in a listing are written by the developer, so the person sees where it goes before it opens.
+func _open_link(label: String, url: String) -> void:
+	if not External.plain_https(url):
+		_note("That link is not safe to open from here.")
+		return
+	Confirm.ask("link", "Open %s?" % label, "This opens %s in your browser." % External.host_of(url), func () -> void:
+		if not External.open_confirmed(url):
+			_note("No browser opened. Copy this link: %s" % url)
+	)
 
 
 func _user(username: String) -> void:
@@ -1154,7 +1349,7 @@ func _hero(row: Dictionary) -> void:
 	var card := Brand.hover_card()
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 0)
-	box.add_child(Brand.cover(name, 260, true))
+	box.add_child(Brand.cover(name, 260, true, StoreInfo.cover_url(row)))
 	var copy := VBoxContainer.new()
 	copy.add_theme_constant_override("separation", 6)
 	var pad := MarginContainer.new()
@@ -1206,7 +1401,7 @@ func _store_card(row: Dictionary) -> Control:
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 0)
-	box.add_child(Brand.cover(name, 132, true))
+	box.add_child(Brand.cover(name, 132, true, StoreInfo.thumb_url(row)))
 	var pad := MarginContainer.new()
 	pad.add_theme_constant_override("margin_left", 12)
 	pad.add_theme_constant_override("margin_right", 12)
@@ -1283,7 +1478,12 @@ func _owned_row(row: Dictionary) -> void:
 	var card := Brand.panel()
 	var row_box := HBoxContainer.new()
 	row_box.add_theme_constant_override("separation", 14)
-	var thumb := Brand.cover(name, 92)
+	var thumb := Brand.cover(name, 92, false, StoreInfo.thumb_url(row))
+	if StoreInfo.thumb_url(row) == "":
+		Images.details(uid, func (doc: Dictionary) -> void:
+			if is_instance_valid(thumb):
+				Brand.apply_cover_image(thumb, StoreInfo.thumb_url(doc))
+		)
 	thumb.custom_minimum_size = Vector2(164, 92)
 	thumb.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	row_box.add_child(thumb)

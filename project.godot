@@ -35,6 +35,7 @@ enabled=false
 
 External="*res://scripts/external.gd"
 Session="*res://scripts/session.gd"
+Images="*res://scripts/images.gd"
 Installs="*res://scripts/installs.gd"
 Confirm="*res://scripts/confirm.gd"
 UriRouter="*res://scripts/uri_router.gd"

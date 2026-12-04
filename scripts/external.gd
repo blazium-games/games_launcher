@@ -9,6 +9,27 @@ func open(url: String) -> bool:
 	return true
 
 
+## A link taken from a game's listing (a trailer, a website, another store). Only https to a plain
+## host name, and only after the person has confirmed it; the host is what they confirm.
+func plain_https(url: String) -> bool:
+	var text := url.strip_edges()
+	if not text.begins_with("https://") or text.length() >= 2048 or text.contains("\n") or text.contains(" "):
+		return false
+	var host := _host(text)
+	return not host.is_empty() and not host.contains("@") and not host.begins_with("[") and host.contains(".") and text.trim_prefix("https://").split("/")[0].find("@") < 0
+
+
+func open_confirmed(url: String) -> bool:
+	if not plain_https(url):
+		return false
+	OS.shell_open(url.strip_edges())
+	return true
+
+
+func host_of(url: String) -> String:
+	return _host(url.strip_edges())
+
+
 func allowed(url: String) -> bool:
 	var text := url.strip_edges()
 	if text.begins_with("blazium://") and text.length() < 2048 and not text.contains("\n"):

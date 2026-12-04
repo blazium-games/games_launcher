@@ -33,6 +33,7 @@ static var _semibold: Font
 static var _icon_set := false
 static var _glow: Texture2D
 static var _cover_shader: Shader
+static var _image_shader: Shader
 
 
 static func theme() -> Theme:
@@ -124,7 +125,9 @@ static func hover_card() -> PanelContainer:
 	return control
 
 
-static func cover(title: String, height: int, square_bottom: bool = false) -> Control:
+## A game cover: a branded gradient with the title letter, replaced by the real picture once it loads.
+## A picture that is missing or fails to load leaves the gradient, so a card never looks broken.
+static func cover(title: String, height: int, square_bottom: bool = false, image_url: String = "") -> Control:
 	var root := ColorRect.new()
 	root.color = Color(1, 1, 1, 1)
 	root.custom_minimum_size = Vector2(0, height)
@@ -159,7 +162,56 @@ static func cover(title: String, height: int, square_bottom: bool = false) -> Co
 	letter.add_theme_color_override("font_color", Color(1, 1, 1, 0.92))
 	letter.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(letter)
+	root.set_meta("square_bottom", square_bottom)
+	if image_url != "":
+		apply_cover_image(root, image_url)
 	return root
+
+
+## Asks for the picture and, when it arrives and the cover is still on screen, paints it over the gradient.
+static func apply_cover_image(root: Control, image_url: String) -> void:
+	var loop := Engine.get_main_loop()
+	if not (loop is SceneTree) or image_url.strip_edges() == "":
+		return
+	var images: Node = (loop as SceneTree).root.get_node_or_null("Images")
+	if images == null:
+		return
+	images.fetch(image_url, func (texture: Texture2D) -> void:
+		if texture == null or not is_instance_valid(root) or root.get_node_or_null("CoverImage") != null:
+			return
+		show_cover_image(root, texture)
+	)
+
+
+static func show_cover_image(root: Control, texture: Texture2D) -> void:
+	var shown := TextureRect.new()
+	shown.name = "CoverImage"
+	shown.texture = texture
+	shown.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	shown.stretch_mode = TextureRect.STRETCH_SCALE
+	shown.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shown.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var mat := ShaderMaterial.new()
+	mat.shader = _image_cover_shader()
+	mat.set_shader_parameter("radius_px", 16.0)
+	mat.set_shader_parameter("square_bottom", 1.0 if bool(root.get_meta("square_bottom", false)) else 0.0)
+	mat.set_shader_parameter("tex_px", Vector2(texture.get_width(), texture.get_height()))
+	mat.set_shader_parameter("size_px", Vector2(maxf(root.size.x, 1.0), maxf(root.size.y, 1.0)))
+	shown.material = mat
+	shown.resized.connect(func () -> void:
+		if shown.size.x > 1.0 and shown.size.y > 1.0:
+			mat.set_shader_parameter("size_px", shown.size)
+	)
+	root.add_child(shown)
+	for child in root.get_children():
+		if child is Label:
+			(child as Label).visible = false
+
+
+static func _image_cover_shader() -> Shader:
+	if _image_shader == null:
+		_image_shader = load("res://assets/brand/image_cover.gdshader")
+	return _image_shader
 
 
 static func _shader() -> Shader:

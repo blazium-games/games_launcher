@@ -66,7 +66,20 @@ func _ready() -> void:
 			call_deferred("_validate_restored")
 
 
+## Test seam: when a test calls use_host_for_tests, that object (or null for "no host") replaces the engine
+## singleton, which the Blazium editor always registers. Production code never calls it.
+var _test_host_set := false
+var _test_host: Object = null
+
+
+func use_host_for_tests(host: Object) -> void:
+	_test_host_set = true
+	_test_host = host
+
+
 func _host() -> Object:
+	if _test_host_set:
+		return _test_host
 	if Engine.has_singleton("Blazium"):
 		return Engine.get_singleton("Blazium")
 	return null

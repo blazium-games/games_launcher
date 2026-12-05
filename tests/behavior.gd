@@ -18,6 +18,8 @@ func _run() -> void:
 		push_error("autoload missing")
 		quit(1)
 		return
+	# These checks assume no host, which is what the stock engine gives. The Blazium editor registers a real one.
+	session.use_host_for_tests(null)
 	_launcher_updates(updates)
 	_uri(router)
 	_channels(installs)

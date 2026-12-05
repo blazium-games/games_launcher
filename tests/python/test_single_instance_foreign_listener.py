@@ -232,7 +232,7 @@ def _assert_withheld(result: dict) -> None:
     if result["listener_error"]:
         raise AssertionError("listener failed while reading the startup connection")
     output = result["output"]
-    if "Godot Engine" not in output and not result["timed_out"]:
+    if "Godot Engine" not in output and "Blazium Engine" not in output and not result["timed_out"]:
         tail = "\n".join(output.splitlines()[-20:])
         raise AssertionError("launcher did not start\n" + tail)
     payload: bytes = result["payload"]

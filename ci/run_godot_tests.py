@@ -44,6 +44,7 @@ SCRIPTS = [
     "res://tests/chat_persistence.gd",
     "res://tests/cli_tools.gd",
     "res://tests/local_bearer.gd",
+    "res://tests/single_instance_port.gd",
 ]
 
 

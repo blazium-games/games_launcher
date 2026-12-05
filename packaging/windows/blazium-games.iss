@@ -549,10 +549,15 @@ begin
     RegWriteStringValue(HKCR, 'blazium\shell\open\command', '', '"' + ExpandConstant('{app}\{#MyAppExeName}') + '" "%1"');
   end;
   // No wait. The first start of an unsigned or unknown program can take a long time on a
-  // machine that scans new files, and the installer must not sit silent behind it.
-  Log('Step: starting the launcher once, without waiting');
-  SetStatus('Starting BlaziumLauncher once to create its local settings.');
-  ExecAsOriginalUser(ExpandConstant('{app}\{#MyAppExeName}'), '--ensure-launcher-remote', '', SW_HIDE, ewNoWait, ResultCode);
+  // machine that scans new files, and the installer must not sit silent behind it. When Setup
+  // already closed a running launcher, [Run] restarts it immediately, so skip the one-shot
+  // remote bootstrap here to avoid racing its mcp_token write.
+  if not LauncherRunning then
+  begin
+    Log('Step: starting the launcher once, without waiting');
+    SetStatus('Starting BlaziumLauncher once to create its local settings.');
+    ExecAsOriginalUser(ExpandConstant('{app}\{#MyAppExeName}'), '--ensure-launcher-remote', '', SW_HIDE, ewNoWait, ResultCode);
+  end;
 end;
 
 // An uninstall closes the launcher and does not start it again.

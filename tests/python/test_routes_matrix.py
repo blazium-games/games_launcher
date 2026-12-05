@@ -112,6 +112,8 @@ def test_repair_restarts_a_launcher_it_closed() -> None:
     assert "nowait" in restart, "setup must not wait on the launcher"
     # The check is set where the launcher is closed, and an uninstall never starts it again.
     assert "LauncherRunning := StopRunningLauncher;" in ISS
+    remote_guard = ISS.split("'--ensure-launcher-remote'", 1)[0].rsplit("if ", 1)[1]
+    assert "not LauncherRunning" in remote_guard
     uninstall = ISS.split("function InitializeUninstall", 1)[1].split("end;", 1)[0]
     assert "LauncherRunning" not in uninstall
     assert all("{app}" in line for line in restarts)

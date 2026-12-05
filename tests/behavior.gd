@@ -282,6 +282,18 @@ func _session(session: Node) -> void:
 func _install_safety(installs: Node, session: Node) -> void:
 	var uid := "12345678-1234-1234-1234-123456789abc"
 	check(installs.install_dest(uid, "../../evil.exe") == installs._norm_path(installs.game_dir(uid).path_join("evil.exe")), "filename is reduced to a basename")
+	check(installs.update_allowed(true, true), "an owned install is offered updates")
+	check(not installs.update_allowed(true, false), "an install the live library no longer lists gets no update offer")
+	check(installs.update_allowed(false, false), "a cached or failed library does not hide updates")
+	check(installs.update_allowed(false, true), "an owned install keeps its offer without a live library")
+	check(installs.prompt_state(false, false, true, true, "", "") == "install", "a new owned game offers Install")
+	check(installs.prompt_state(false, false, false, true, "", "") == "buy", "a game that is not owned and not free says to buy")
+	check(installs.prompt_state(true, false, true, true, "stable", "") == "installed", "an installed game with no update says it is installed")
+	check(installs.prompt_state(true, true, true, true, "stable", "stable") == "update", "an installed game with a newer file offers Update")
+	check(installs.prompt_state(true, false, true, true, "stable", "beta") == "switch", "a link naming another channel offers the switch")
+	check(installs.prompt_state(true, false, true, true, "stable", "stable") == "installed", "the same channel is not a switch")
+	check(installs.prompt_state(true, false, false, true, "stable", "") == "revoked", "an install the live library dropped is revoked")
+	check(installs.prompt_state(true, false, false, false, "stable", "") == "installed", "a cached library does not revoke an install")
 	check(installs.install_dest(uid, "..") == "", "dotdot filename is rejected")
 	check(installs.install_dest(uid, "C:/Windows/notepad.exe") == installs._norm_path(installs.game_dir(uid).path_join("notepad.exe")), "drive path stays in the game folder")
 	check(not bool(installs.parse_download_url("http://cdn.example/a").get("ok", false)), "plain http download is rejected")

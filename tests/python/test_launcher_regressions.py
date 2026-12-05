@@ -217,7 +217,7 @@ def test_installer_unpacks_the_hub_script_before_files_are_copied_and_closes_the
     assert 'Source: "select_hub.ps1"; DestDir: "{tmp}"; Flags: dontcopy' in iss
     assert "ExtractTemporaryFile('select_hub.ps1')" in iss
     # Restart Manager cannot end the launcher, so setup and uninstall close its window first.
-    assert "procedure StopRunningLauncher" in iss
+    assert "function StopRunningLauncher" in iss
     assert "CloseMainWindow" in iss
     assert "function InitializeUninstall" in iss
     assert iss.index("StopRunningLauncher;") < iss.index("PrepareHub(Detail)")

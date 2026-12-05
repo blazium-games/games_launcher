@@ -88,6 +88,10 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; A repair or upgrade closes a running launcher so its files can be replaced. Start it again, in
+; silent runs too, so the player is not left without it. Not skipifsilent: that is the point.
+; A second start from the entry above is harmless; the launcher allows one instance.
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: LauncherWasRunning
 
 [Code]
 const
@@ -95,6 +99,7 @@ const
   ProtocolOwnerKey = 'SOFTWARE\BlaziumLauncher';
 
 var
+  LauncherRunning: Boolean;
   SkipProtocol: Boolean;
   CliWasPresent: Boolean;
   HubParam: Boolean;
@@ -252,18 +257,31 @@ end;
 // The launcher is an engine app. Windows Restart Manager asks it to end the session, which
 // it ignores, and the upgrade then waits 30 seconds and fails. Ask it to close the way the
 // window's X does, and end it only when it has no window or does not answer in 15 seconds.
-procedure StopRunningLauncher;
+// The command exits 10 when it found a launcher in {app}, so setup knows to start it again.
+const
+  LauncherFoundExit = 10;
+
+function LauncherWasRunning: Boolean;
+begin
+  Result := LauncherRunning;
+end;
+
+function StopRunningLauncher: Boolean;
 var
   Dir, Command: String;
   ResultCode: Integer;
 begin
   Dir := ExpandConstant('{app}');
   StringChangeEx(Dir, '''', '''''', True);
-  Command := '$d = ''' + Dir + '\''; Get-Process BlaziumLauncher -ErrorAction SilentlyContinue | ' +
-    'Where-Object { $_.Path -and $_.Path.StartsWith($d, [StringComparison]::OrdinalIgnoreCase) } | ' +
-    'ForEach-Object { if (-not $_.CloseMainWindow() -or -not $_.WaitForExit(15000)) { $_.Kill() } }';
+  Command := '$d = ''' + Dir + '\''; $p = @(Get-Process BlaziumLauncher -ErrorAction SilentlyContinue | ' +
+    'Where-Object { $_.Path -and $_.Path.StartsWith($d, [StringComparison]::OrdinalIgnoreCase) }); ' +
+    '$p | ForEach-Object { if (-not $_.CloseMainWindow() -or -not $_.WaitForExit(15000)) { $_.Kill() } }; ' +
+    'if ($p.Count -gt 0) { exit ' + IntToStr(LauncherFoundExit) + ' }';
   Log('Closing BlaziumLauncher if it is running');
-  Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "' + Command + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  ResultCode := 0;
+  Result := Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "' + Command + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
+    and (ResultCode = LauncherFoundExit);
+  Log('BlaziumLauncher was running: ' + IntToStr(Ord(Result)));
 end;
 
 // Runs select_hub.ps1 for one phase. The call pumps messages, so the wizard stays alive.
@@ -419,6 +437,7 @@ var
   Arg: String;
 begin
   Result := True;
+  LauncherRunning := False;
   SkipProtocol := False;
   HubParam := False;
   HubSetupPath := '';
@@ -445,7 +464,7 @@ var
 begin
   Result := '';
   Log('Step: prepare to install (silent=' + IntToStr(Ord(WizardSilent)) + ', install dir ' + ExpandConstant('{app}') + ')');
-  StopRunningLauncher;
+  LauncherRunning := StopRunningLauncher;
   if not (HubParam or WizardIsTaskSelected('installhub')) then
   begin
     Log('Step: BlaziumHub not requested');
@@ -536,6 +555,7 @@ begin
   ExecAsOriginalUser(ExpandConstant('{app}\{#MyAppExeName}'), '--ensure-launcher-remote', '', SW_HIDE, ewNoWait, ResultCode);
 end;
 
+// An uninstall closes the launcher and does not start it again.
 function InitializeUninstall: Boolean;
 begin
   StopRunningLauncher;

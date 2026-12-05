@@ -51,7 +51,7 @@ def test_uri_hosts_match_the_router() -> None:
 
 def test_mcp_tools_match_the_launcher() -> None:
     names = _tool_names()
-    assert len(names) == len(set(names)) == len(MCP_TOOLS) == 26
+    assert len(names) == len(set(names)) == len(MCP_TOOLS) == 30
     assert set(names) == set(MCP_TOOLS)
     assert _public_tools() == {name for name, row in MCP_TOOLS.items() if row["public"]}
 

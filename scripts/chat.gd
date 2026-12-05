@@ -113,6 +113,7 @@ func open_friend(username: String) -> void:
 	username = username.strip_edges().to_lower()
 	if username.is_empty():
 		return
+	IrcClient.sync_account()
 	var key := ChatStore.key_friend(username)
 	var made := ChatStore.open(key, username, false)
 	if not bool(made.get("ok", false)):
@@ -126,6 +127,7 @@ func open_game(game_uid: String) -> void:
 	var uid := game_uid.strip_edges().to_lower()
 	if uid.is_empty():
 		return
+	IrcClient.sync_account()
 	var key := ChatStore.key_game(uid)
 	var made := ChatStore.open(key, _game_title(uid), true, uid, IrcClient.game_channel(uid))
 	if not bool(made.get("ok", false)):

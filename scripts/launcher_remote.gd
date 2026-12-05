@@ -169,6 +169,8 @@ func _register() -> void:
 	registry.register_command("ping", Callable(self, "_ping"), "Liveness")
 	registry.register_command("focus", Callable(self, "_focus"), "Focus the launcher")
 	registry.register_command("open_uri", Callable(self, "_open_uri"), "Forward a blazium:// URI")
+	registry.register_command("launcher_state", Callable(self, "_launcher_state"), "Read current launcher state without secrets")
+	registry.register_command("uri_check", Callable(self, "_uri_check"), "Validate a blazium:// URI without navigating")
 
 
 func _ping(_args: Dictionary) -> Dictionary:
@@ -186,3 +188,20 @@ func _open_uri(args: Dictionary) -> Dictionary:
 		return {"ok": false, "error": "uri required"}
 	UriRouter.open_uri(uri)
 	return {"ok": true, "uri": uri}
+
+
+func _launcher_state(_args: Dictionary) -> Dictionary:
+	var mcp := get_node_or_null("/root/PlayerMcp")
+	if mcp == null or not mcp.has_method("launcher_state_snapshot"):
+		return {"ok": false, "error": "PlayerMcp unavailable"}
+	return mcp.call("launcher_state_snapshot")
+
+
+func _uri_check(args: Dictionary) -> Dictionary:
+	var uri := str(args.get("uri", "")).strip_edges()
+	if uri.is_empty():
+		return {"ok": false, "error": "uri is required"}
+	var mcp := get_node_or_null("/root/PlayerMcp")
+	if mcp == null or not mcp.has_method("uri_check_snapshot"):
+		return {"ok": false, "error": "PlayerMcp unavailable"}
+	return mcp.call("uri_check_snapshot", uri)

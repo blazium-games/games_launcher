@@ -3,9 +3,10 @@ Export a launcher for local testing with the same pinned engine CI uses.
 
 ci/templates.lock.json names the games_module release and the digest of every binary.
 This script downloads those assets (or reuses a folder that already holds them), lets
-ci/templates_pin.py verify and run them, then starts the result with a throwaway profile
-and checks that remote control answers on /v1/exec. A stale local engine submodule is the
-usual reason a dev export lacks /v1/exec; the pinned engine never is.
+ci/templates_pin.py verify and run them, then starts the result with an isolated throwaway
+profile and ephemeral single-instance port, and checks that both /v1/exec and /mcp answer.
+A stale local engine submodule is the usual reason a dev export lacks /v1/exec; the pinned
+engine never is.
 
   pwsh ci/dev_export.ps1                          # export to C:\bltest\dev\export
   pwsh ci/dev_export.ps1 -Out D:\scratch\export   # another folder
@@ -57,34 +58,113 @@ if ($LASTEXITCODE -ne 0) { throw "export failed with exit code $LASTEXITCODE" }
 Write-Host "Exported $exe"
 if ($SkipVerify) { return }
 
-# Start it with a profile of its own so a launcher you are signed in to is left alone.
-$running = Get-Process BlaziumLauncher -ErrorAction SilentlyContinue
-if ($running) { throw 'A BlaziumLauncher is running and holds port 39219. Close it first.' }
 if (-not (Test-Path $Cli)) { throw "blazium-cli not found at $Cli (pass -Cli)" }
+
+# Start it with an isolated profile and ephemeral single-instance port so any running launcher stays untouched.
+$listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+$listener.Start()
+$singlePort = $listener.LocalEndpoint.Port
+$listener.Stop()
 
 $profile = Join-Path ([IO.Path]::GetTempPath()) ("dev_export_" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $profile | Out-Null
-$oldAppData = $env:APPDATA
+$localProfile = Join-Path $profile 'local'
+New-Item -ItemType Directory -Force -Path $localProfile | Out-Null
+
+$savedEnv = @{
+    APPDATA = $env:APPDATA
+    LOCALAPPDATA = $env:LOCALAPPDATA
+    HOME = $env:HOME
+    USERPROFILE = $env:USERPROFILE
+    BLAZIUM_TEST_SINGLE_INSTANCE_PORT = $env:BLAZIUM_TEST_SINGLE_INSTANCE_PORT
+    BLAZIUM_REMOTE_TOKEN = $env:BLAZIUM_REMOTE_TOKEN
+}
 $env:APPDATA = $profile
+$env:LOCALAPPDATA = $localProfile
+$env:HOME = $profile
+$env:USERPROFILE = $profile
+$env:BLAZIUM_TEST_SINGLE_INSTANCE_PORT = "$singlePort"
+
 $proc = $null
 try {
     $proc = Start-Process $exe -PassThru
     $remote = Join-Path $profile 'blazium\launcher_remote.json'
-    $token = ''
-    for ($i = 0; $i -lt 60 -and -not $token; $i++) {
+    $cfg = $null
+    for ($i = 0; $i -lt 60; $i++) {
         Start-Sleep 1
-        if (Test-Path $remote) { try { $token = (Get-Content $remote -Raw | ConvertFrom-Json).token } catch {} }
+        if (Test-Path $remote) {
+            try {
+                $parsed = Get-Content $remote -Raw | ConvertFrom-Json
+                if ($parsed.token -and $parsed.mcp_token) {
+                    $cfg = $parsed
+                    break
+                }
+            } catch {}
+        }
     }
-    if (-not $token) { throw 'The launcher never wrote launcher_remote.json.' }
+    if (-not $cfg) { throw 'The launcher never wrote launcher_remote.json with token and mcp_token.' }
+    $actualPort = if ($cfg.port) { [int]$cfg.port } else { $Port }
+    $token = [string]$cfg.token
+    $mcpToken = [string]$cfg.mcp_token
+
     Start-Sleep 5
     $env:BLAZIUM_REMOTE_TOKEN = $token
-    $reply = & $Cli remote --port $Port --json exec get_scene_tree 2>&1 | Out-String
-    if ($reply -notmatch '/root') { throw "/v1/exec did not answer with a scene tree:`n$reply" }
-    Write-Host "OK: /v1/exec answers on port $Port"
+    $reply = & $Cli remote --port $actualPort --json exec get_scene_tree 2>&1 | Out-String
+    if ($reply -notmatch '/root') { throw "/v1/exec did not answer with a scene tree on port ${actualPort}:`n$reply" }
+    Write-Host "OK: /v1/exec answers on port $actualPort"
+
+    $mcpUrl = "http://127.0.0.1:$actualPort/mcp"
+    $initBody = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"dev_export","version":"1"}}}'
+    $initResp = Invoke-WebRequest -Uri $mcpUrl -Method Post -Headers @{
+        Authorization = "Bearer $mcpToken"
+        Accept = 'application/json, text/event-stream'
+        'Content-Type' = 'application/json'
+    } -Body $initBody -UseBasicParsing -TimeoutSec 15
+    $sid = $initResp.Headers['MCP-Session-Id']
+    if (-not $sid) { throw "/mcp initialize did not return MCP-Session-Id on port $actualPort" }
+    if ($sid -is [array]) { $sid = $sid[0] }
+
+    $listResp = Invoke-WebRequest -Uri $mcpUrl -Method Post -Headers @{
+        Authorization = "Bearer $mcpToken"
+        Accept = 'application/json, text/event-stream'
+        'Content-Type' = 'application/json'
+        'MCP-Session-Id' = $sid
+    } -Body '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' -UseBasicParsing -TimeoutSec 15
+    if ($listResp.Content -notmatch 'launcher_state' -or $listResp.Content -notmatch 'friend_respond') {
+        throw "/mcp tools/list did not advertise expected player tools on port ${actualPort}:`n$($listResp.Content)"
+    }
+    Write-Host "OK: /mcp initialize + tools/list answers on port $actualPort"
+
+    $callStateResp = Invoke-WebRequest -Uri $mcpUrl -Method Post -Headers @{
+        Authorization = "Bearer $mcpToken"
+        Accept = 'application/json'
+        'Content-Type' = 'application/json'
+        'MCP-Session-Id' = $sid
+    } -Body '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"launcher_state","arguments":{}}}' -UseBasicParsing -TimeoutSec 15
+    $callStateObj = ($callStateResp.Content | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    if (-not $callStateObj.ok -or $null -eq $callStateObj.installs -or $null -eq $callStateObj.chat) {
+        throw "/mcp tools/call launcher_state failed on port ${actualPort}:`n$($callStateResp.Content)"
+    }
+
+    $callUriResp = Invoke-WebRequest -Uri $mcpUrl -Method Post -Headers @{
+        Authorization = "Bearer $mcpToken"
+        Accept = 'application/json'
+        'Content-Type' = 'application/json'
+        'MCP-Session-Id' = $sid
+    } -Body '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"uri_check","arguments":{"uri":"blazium://install/12345678-1234-4234-8234-123456789abc"}}}' -UseBasicParsing -TimeoutSec 15
+    $callUriObj = ($callUriResp.Content | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    if (-not $callUriObj.ok -or $callUriObj.route -ne 'install_prompt') {
+        throw "/mcp tools/call uri_check failed on port ${actualPort}:`n$($callUriResp.Content)"
+    }
+    Write-Host "OK: /mcp tools/call launcher_state + uri_check verified on port $actualPort"
 } finally {
-    $env:APPDATA = $oldAppData
-    Remove-Item Env:BLAZIUM_REMOTE_TOKEN -ErrorAction SilentlyContinue
+    foreach ($k in $savedEnv.Keys) {
+        if ($null -eq $savedEnv[$k]) {
+            Remove-Item "Env:$k" -ErrorAction SilentlyContinue
+        } else {
+            Set-Item "Env:$k" $savedEnv[$k]
+        }
+    }
     if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
-    Get-Process BlaziumLauncher -ErrorAction SilentlyContinue | Stop-Process -Force
     Remove-Item -Recurse -Force $profile -ErrorAction SilentlyContinue
 }

@@ -128,8 +128,11 @@ func get_conv(key: String) -> Dictionary:
 
 
 func key_for_channel(channel: String) -> String:
+	var low := channel.strip_edges().to_lower()
+	if low == "":
+		return ""
 	for key in order:
-		if str(convs[key].get("channel", "")) == channel and channel != "":
+		if str(convs[key].get("channel", "")).to_lower() == low:
 			return str(key)
 	return ""
 

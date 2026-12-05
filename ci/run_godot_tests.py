@@ -16,6 +16,7 @@ import json
 import os
 import platform
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,7 @@ SCRIPTS = [
     "res://tests/cli_tools.gd",
     "res://tests/local_bearer.gd",
     "res://tests/single_instance_port.gd",
+    "res://tests/user_flows.gd",
 ]
 
 
@@ -110,17 +112,45 @@ def _editor_binary() -> Path:
     return editor
 
 
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _isolated_env(home: Path) -> dict[str, str]:
+    env = os.environ.copy()
+    appdata = home / "appdata"
+    localappdata = home / "localappdata"
+    xdg_data = home / ".local" / "share"
+    xdg_config = home / ".config"
+    xdg_cache = home / ".cache"
+    for directory in (appdata, localappdata, xdg_data, xdg_config, xdg_cache):
+        directory.mkdir(parents=True, exist_ok=True)
+    env["APPDATA"] = str(appdata)
+    env["LOCALAPPDATA"] = str(localappdata)
+    env["HOME"] = str(home)
+    env["USERPROFILE"] = str(home)
+    env["XDG_DATA_HOME"] = str(xdg_data)
+    env["XDG_CONFIG_HOME"] = str(xdg_config)
+    env["XDG_CACHE_HOME"] = str(xdg_cache)
+    env["BLAZIUM_TEST_SINGLE_INSTANCE_PORT"] = str(_free_port())
+    return env
+
+
 def main() -> int:
     binary = _editor_binary()
     print(f"Editor: {binary}")
     failed = False
     for script in SCRIPTS:
         print(f"Running {script}")
-        proc = subprocess.run(
-            [str(binary), "--headless", "--path", str(ROOT), "--script", script],
-            cwd=ROOT,
-            check=False,
-        )
+        with tempfile.TemporaryDirectory(prefix="blazium-launcher-test-") as tmp:
+            proc = subprocess.run(
+                [str(binary), "--headless", "--path", str(ROOT), "--script", script],
+                cwd=ROOT,
+                env=_isolated_env(Path(tmp)),
+                check=False,
+            )
         if proc.returncode != 0:
             print(f"{script} failed with exit {proc.returncode}", file=sys.stderr)
             failed = True

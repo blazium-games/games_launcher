@@ -51,6 +51,7 @@ MCP_TOOLS = {
     "friends": {"public": False, "confirm": False},
     "friends_playing": {"public": False, "confirm": False},
     "friend_request": {"public": False, "confirm": True},
+    "friend_respond": {"public": False, "confirm": True},
     "unfriend": {"public": False, "confirm": True},
     "open_friends": {"public": False, "confirm": False},
     "open_chat": {"public": False, "confirm": False},
@@ -58,6 +59,9 @@ MCP_TOOLS = {
     "invite": {"public": False, "confirm": True},
     "join_channel": {"public": False, "confirm": False},
     "cli_status": {"public": True, "confirm": False},
+    "launcher_state": {"public": True, "confirm": False},
+    "chat_state": {"public": False, "confirm": False},
+    "uri_check": {"public": True, "confirm": False},
 }
 
 # blazium-cli commands the launcher or a link relies on.
@@ -85,10 +89,14 @@ CAPABILITIES = {
     "report a bug": {"ui": "bug page", "mcp": "bug_report", "uri": "bug", "cli": None},
     "friends list": {"ui": "friends window", "mcp": "friends", "uri": "friends", "cli": None},
     "send a friend request": {"ui": "friends window", "mcp": "friend_request", "uri": None, "cli": None},
+    "answer a friend request": {"ui": "friends window", "mcp": "friend_respond", "uri": None, "cli": None},
     "remove a friend": {"ui": "friends window", "mcp": "unfriend", "uri": None, "cli": None},
     "chat": {"ui": "chat window", "mcp": "send_message", "uri": "chat", "cli": None},
     "invite a friend": {"ui": "chat window", "mcp": "invite", "uri": None, "cli": None},
     "command line tools": {"ui": "profile page", "mcp": "cli_status", "uri": None, "cli": "--version"},
     "launcher updates": {"ui": "profile page", "mcp": None, "uri": None, "cli": "update apply"},
     "open a link from a browser": {"ui": None, "mcp": None, "uri": "launcher", "cli": "handle-uri"},
+    "inspect launcher state": {"ui": None, "mcp": "launcher_state", "uri": None, "cli": None},
+    "inspect chat state": {"ui": "chat window", "mcp": "chat_state", "uri": None, "cli": None},
+    "validate a link": {"ui": None, "mcp": "uri_check", "uri": None, "cli": None},
 }

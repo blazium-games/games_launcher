@@ -813,7 +813,7 @@ func _listing(uid: String, launch_if_owned: bool) -> void:
 	_changelog(uid, body, snap.get("changelog", {}), details if wide else _body)
 	_game_extras(uid, body, details if wide else _body)
 	if (owned or bool(snap.get("free", false))) and launch_if_owned and Installs.is_installed(uid):
-		Installs.launch(uid)
+		_launch(uid)
 
 
 ## Screenshots, the facts a person decides on, tags, similar games, and links. The screenshots in the

@@ -38,6 +38,7 @@ var _purchase_keys: Dictionary = {}
 var _purchase_flight: Dictionary = {}
 var _friend_names: Dictionary = {}
 var _friends_loaded: bool = false
+var _friends_fetched_ms: int = 0
 var _relogin_noted: bool = false
 var _open_browser: bool = true
 var _top_up_min: int = TOP_UP_MIN_CENTS
@@ -377,11 +378,17 @@ func friends_playing() -> Dictionary:
 
 
 func send_friend_request(username: String) -> Dictionary:
-	return payload(call_host("send_friend_request", [username]))
+	var result := payload(call_host("send_friend_request", [username]))
+	if ok(result):
+		_friends_loaded = false
+	return result
 
 
 func respond_friend_request(request_uid: String, accept: bool) -> Dictionary:
-	return payload(call_host("respond_friend_request", [request_uid, accept]))
+	var result := payload(call_host("respond_friend_request", [request_uid, accept]))
+	if ok(result):
+		_friends_loaded = false
+	return result
 
 
 ## Removes a friend, or takes back a request that has not been answered. The service treats both the same.
@@ -495,11 +502,21 @@ func may_write(game_uid: String) -> bool:
 	return _uid_in_library(lib, game_uid) or _seconds_in_library(lib, game_uid) > 0
 
 
+func invalidate_friends() -> void:
+	_friends_loaded = false
+
+
+func may_refresh_friends() -> bool:
+	return _friends_fetched_ms == 0 or Time.get_ticks_msec() - _friends_fetched_ms >= 1000
+
+
 func is_friend(username: String) -> bool:
 	var name := username.strip_edges().to_lower()
 	if name.is_empty():
 		return false
-	if not _friends_loaded:
+	if bool(_friend_names.get(name, false)):
+		return true
+	if not _friends_loaded or (_friends_fetched_ms > 0 and Time.get_ticks_msec() - _friends_fetched_ms >= 5000):
 		friends()
 	return bool(_friend_names.get(name, false))
 
@@ -1075,3 +1092,4 @@ func _note_friends(body: Dictionary) -> void:
 			if name != "":
 				_friend_names[name] = true
 	_friends_loaded = true
+	_friends_fetched_ms = Time.get_ticks_msec()

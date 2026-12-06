@@ -1038,6 +1038,12 @@ func _install(uid: String, channel: String) -> void:
 	var file_uid := Installs.pick_file(uid, channel)
 	if file_uid.is_empty():
 		var listing := Session.files(uid)
+		if Installs.browser_instead(listing.get("files", []), Installs.os_name()):
+			_note("This game plays in your browser. It is not downloaded.")
+			_action("Play in your browser", func () -> void:
+				External.open(Installs.browser_url(uid))
+			)
+			return
 		_note(Installs.channel_missing_text(channel, listing.get("files", []), Installs.os_name()))
 		return
 	var name := Session.display_name(Session.game_title(uid), uid)
@@ -1177,14 +1183,22 @@ func _play(uid: String) -> void:
 	if played != "":
 		pills.add_child(Brand.label(played, "Muted"))
 	box.add_child(pills)
-	if state == "stopped":
+	var browser_rows: Variant = Session.files(uid).get("files", [])
+	var in_browser := Installs.browser_instead(browser_rows, Installs.os_name())
+	if state == "stopped" and in_browser:
+		box.add_child(_line("This game plays in your browser. It is not downloaded."))
+	elif state == "stopped":
 		box.add_child(_line("Not on this computer yet. Install it to play."))
 	elif state == "running":
 		box.add_child(_line("It is running now."))
 	card.add_child(box)
 	_body.add_child(card)
 	var offer := Installs.offer_for(uid)
-	if state == "stopped":
+	if state == "stopped" and in_browser:
+		_action("Play in your browser", func () -> void:
+			External.open(Installs.browser_url(uid))
+		)
+	elif state == "stopped":
 		_action("Install", func () -> void:
 			Shell.install_game(uid, "")
 		)
@@ -1731,7 +1745,12 @@ func _owned_row(row: Dictionary) -> void:
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 8)
 	var state := Installs.status(uid)
-	if state == "stopped":
+	var in_browser := state == "stopped" and Installs.browser_instead(Session.files(uid).get("files", []), Installs.os_name())
+	if in_browser:
+		actions.add_child(_press("Play in your browser", "PrimaryButton", func () -> void:
+			External.open(Installs.browser_url(uid))
+		))
+	elif state == "stopped":
 		actions.add_child(_press("Install", "PrimaryButton", func () -> void:
 			Shell.install_game(uid, "")
 		))

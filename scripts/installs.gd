@@ -399,6 +399,30 @@ func pick_from_rows(rows: Variant, channel: String, host_os: String) -> String:
 	return fallback
 
 
+## browser_instead is true when this computer has no download and a web build can be played.
+func browser_instead(rows: Variant, host_os: String) -> bool:
+	if pick_from_rows(rows, "stable", host_os) != "" or pick_from_rows(rows, "beta", host_os) != "":
+		return false
+	if not (rows is Array):
+		return false
+	for row in rows:
+		if not (row is Dictionary):
+			continue
+		if str(row.get("os", "")).to_lower() != "web" or not bool(row.get("downloadable", false)):
+			continue
+		if str(row.get("channel", "")).to_lower() == "dev":
+			continue
+		return true
+	return false
+
+
+func browser_url(game_uid: String) -> String:
+	var uid := game_uid.strip_edges()
+	if uid == "":
+		return ""
+	return "https://%s.play.blazium.online/" % uid
+
+
 func pick_file(game_uid: String, channel: String) -> String:
 	var body := Session.files(game_uid)
 	var chosen := resolve_channel(channel, str(body.get("channel", "")))

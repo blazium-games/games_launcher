@@ -131,6 +131,11 @@ func _channels(installs: Node) -> void:
 	var beta_offer: Dictionary = installs.plan_update({"file_uid": "old", "channel": "beta", "build_id": "old"}, {"files": rows}, "windows")
 	check(str(beta_offer.get("file_uid", "")) == "beta-file" and str(beta_offer.get("channel", "")) == "beta", "beta install stays on beta")
 	check(str(beta_offer.get("build_id", "")) == "b1", "update carries the build id")
+	var web_only: Array = [{"file_uid": "web-file", "os": "web", "channel": "stable", "downloadable": true, "latest": true}]
+	check(installs.pick_from_rows(web_only, "stable", "windows") == "", "a web row is never downloaded")
+	check(installs.browser_instead(web_only, "windows"), "a web-only game plays in the browser")
+	check(not installs.browser_instead(rows, "windows"), "a windows download is not browser-only")
+	check(installs.browser_url("game-1") == "https://game-1.play.blazium.online/", "the play link uses the game id")
 
 
 func _checksums(installs: Node) -> void:

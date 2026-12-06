@@ -5,7 +5,9 @@ extends Node
 ## the second launcher writes nothing until that proof checks out, and then
 ## sends the command encrypted and authenticated under that connection's nonce.
 
-const PORT := 39219
+## Port 39219 by default. BLAZIUM_TEST_SINGLE_INSTANCE_PORT lets a second launcher run beside the first on one
+## machine for live IRC tests; see single_instance_port.gd.
+const SinglePort := preload("res://scripts/single_instance_port.gd")
 const HOST := "127.0.0.1"
 const TOKEN_PATH := "user://launcher_ipc.token"
 const OwnerOnlyFile := preload("res://scripts/owner_only_file.gd")
@@ -22,14 +24,16 @@ const GREETING_TIMEOUT_MSEC := 2000
 var _server: TCPServer
 var _peers: Array[Dictionary] = []
 var _token := ""
+var _port: int = SinglePort.DEFAULT_PORT
 
 
 func _ready() -> void:
 	if _ensure_only():
 		return
+	_port = SinglePort.port_from_env(OS.get_environment(SinglePort.PORT_ENV))
 	_server = TCPServer.new()
 	_token = _load_or_create_token()
-	var err := _server.listen(PORT, HOST)
+	var err := _server.listen(_port, HOST)
 	if err != OK:
 		_forward_and_quit()
 		return
@@ -218,7 +222,7 @@ func command_message(args: PackedStringArray) -> String:
 func _forward_and_quit() -> void:
 	var msg := command_message(OS.get_cmdline_user_args() + OS.get_cmdline_args())
 	if _token.is_empty() or not _forward(msg):
-		var text := "Could not confirm that the program on port %d is this account's Blazium launcher, so nothing was sent to it." % PORT
+		var text := "Could not confirm that the program on port %d is this account's Blazium launcher, so nothing was sent to it." % _port
 		printerr(text)
 		if DisplayServer.get_name() != "headless":
 			OS.alert(text, "Blazium Games")
@@ -229,7 +233,7 @@ func _forward_and_quit() -> void:
 
 func _forward(msg: String) -> bool:
 	var peer := StreamPeerTCP.new()
-	if peer.connect_to_host(HOST, PORT) != OK:
+	if peer.connect_to_host(HOST, _port) != OK:
 		return false
 	var buf := PackedByteArray()
 	var waited := 0

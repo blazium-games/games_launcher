@@ -77,9 +77,9 @@ func _run() -> void:
 
 
 func _arm_host(session: Node) -> bool:
-	if not Engine.has_singleton("Blazium"):
-		_host = CatalogHost.new()
-		Engine.register_singleton("Blazium", _host)
+	# The session talks to the catalog fake, whatever host the engine registered (the Blazium editor has a real one).
+	_host = CatalogHost.new()
+	session.use_host_for_tests(_host)
 	if not session.is_authenticated():
 		push_error("catalog host did not authenticate")
 		return false

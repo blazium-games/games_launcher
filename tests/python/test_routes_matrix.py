@@ -51,7 +51,7 @@ def test_uri_hosts_match_the_router() -> None:
 
 def test_mcp_tools_match_the_launcher() -> None:
     names = _tool_names()
-    assert len(names) == len(set(names)) == len(MCP_TOOLS) == 26
+    assert len(names) == len(set(names)) == len(MCP_TOOLS) == 30
     assert set(names) == set(MCP_TOOLS)
     assert _public_tools() == {name for name, row in MCP_TOOLS.items() if row["public"]}
 
@@ -96,6 +96,34 @@ def test_installer_offers_path_as_a_task() -> None:
     assert 'Name: "addpath"' in ISS
     assert "WizardIsTaskSelected('addpath')" in ISS
     assert "EnvAddPath(SharedRoot)" in ISS
+
+
+def _run_entries() -> list[str]:
+    section = ISS.split("[Run]", 1)[1].split("\n[", 1)[0]
+    return [line for line in section.splitlines() if line.startswith("Filename:")]
+
+
+def test_repair_restarts_a_launcher_it_closed() -> None:
+    restarts = [line for line in _run_entries() if "Check: LauncherWasRunning" in line]
+    assert len(restarts) == 1, "one [Run] entry starts the launcher again after a repair"
+    restart = restarts[0]
+    assert "skipifsilent" not in restart, "a silent repair must restart it too"
+    assert "runasoriginaluser" in restart, "the elevated setup must not start it as administrator"
+    assert "nowait" in restart, "setup must not wait on the launcher"
+    # The check is set where the launcher is closed, and an uninstall never starts it again.
+    assert "LauncherRunning := StopRunningLauncher;" in ISS
+    remote_guard = ISS.split("'--ensure-launcher-remote'", 1)[0].rsplit("if ", 1)[1]
+    assert "not LauncherRunning" in remote_guard
+    uninstall = ISS.split("function InitializeUninstall", 1)[1].split("end;", 1)[0]
+    assert "LauncherRunning" not in uninstall
+    assert all("{app}" in line for line in restarts)
+
+
+def test_linux_package_scripts_do_not_stop_or_start_the_launcher() -> None:
+    # The Linux package replaces files on disk; it never ends a running launcher, so it has nothing to restart.
+    for name in ("postinst", "postrm"):
+        script = (ROOT / "packaging" / "linux" / name).read_text(encoding="utf-8")
+        assert "pkill" not in script and "killall" not in script and "systemctl" not in script
 
 
 def test_cli_panel_reads_the_same_catalog_as_the_build() -> None:

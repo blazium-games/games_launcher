@@ -33,19 +33,23 @@ GAME_LINK = "blazium://game/12345678-1234-1234-1234-123456789abc"
 ENGINE_TIMEOUT_SEC = 60
 
 
-def _godot_binary() -> Path:
+def _runner_module():
     path = ROOT / "ci" / "run_godot_tests.py"
     spec = importlib.util.spec_from_file_location("run_godot_tests", path)
     if spec is None or spec.loader is None:
         raise RuntimeError("could not load the Godot test runner")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return Path(module._godot_binary())
+    return module
+
+
+def _godot_binary() -> Path:
+    return Path(_runner_module()._editor_binary())
 
 
 def _ipc_port() -> int:
-    text = (ROOT / "scripts" / "single_instance.gd").read_text(encoding="utf-8")
-    marker = "const PORT :="
+    text = (ROOT / "scripts" / "single_instance_port.gd").read_text(encoding="utf-8")
+    marker = "const DEFAULT_PORT :="
     for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith(marker):
@@ -228,7 +232,7 @@ def _assert_withheld(result: dict) -> None:
     if result["listener_error"]:
         raise AssertionError("listener failed while reading the startup connection")
     output = result["output"]
-    if "Godot Engine" not in output and not result["timed_out"]:
+    if "Godot Engine" not in output and "Blazium Engine" not in output and not result["timed_out"]:
         tail = "\n".join(output.splitlines()[-20:])
         raise AssertionError("launcher did not start\n" + tail)
     payload: bytes = result["payload"]
@@ -241,6 +245,12 @@ def _assert_withheld(result: dict) -> None:
     raise AssertionError(
         f"unverified loopback listener received {len(payload)} bytes containing the {kind}"
     )
+
+
+class RunnerModuleTests(unittest.TestCase):
+    def test_helpers_resolve_runner_and_default_port(self) -> None:
+        self.assertEqual(_ipc_port(), PORT_FALLBACK)
+        self.assertTrue(callable(_runner_module()._editor_binary))
 
 
 @unittest.skipUnless(hasattr(os, "geteuid"), "needs a POSIX system with sudo to run as the nobody account")

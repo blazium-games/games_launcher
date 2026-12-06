@@ -424,8 +424,35 @@ func plan_update(record: Dictionary, listing: Dictionary, host_os: String) -> Di
 	return {"file_uid": latest, "build_id": build_id, "channel": chosen}
 
 
+## What an install link should show: "install" for a new game, "update" or "installed" for one that is
+## already here, "switch" when the link names another channel, "revoked" for an install the live library
+## no longer lists, and "buy" for a game that is not owned and not free. A blank wanted channel names none.
+func prompt_state(installed: bool, has_offer: bool, may_play: bool, library_live: bool, installed_channel: String, wanted_channel: String) -> String:
+	if installed:
+		if not may_play and library_live:
+			return "revoked"
+		if has_offer:
+			return "update"
+		if installed_channel != "" and wanted_channel != "" and installed_channel != wanted_channel:
+			return "switch"
+		return "installed"
+	if not may_play:
+		return "buy"
+	return "install"
+
+
+## An install the player no longer owns gets no update offer. The answer only counts when the library
+## came from the service: a cached or failed library must not hide real updates.
+func update_allowed(library_live: bool, may_play: bool) -> bool:
+	return may_play or not library_live
+
+
+func _may_update(game_uid: String) -> bool:
+	return update_allowed(Session.library_is_live(), Session.may_play(game_uid))
+
+
 func offer_for(game_uid: String) -> Dictionary:
-	if not is_installed(game_uid):
+	if not is_installed(game_uid) or not _may_update(game_uid):
 		return {}
 	return plan_update(read_record(game_uid), Session.files(game_uid), os_name())
 
@@ -436,6 +463,8 @@ func pending_update_count() -> int:
 	var count := 0
 	var host_os := os_name()
 	for game_uid in installed_game_uids():
+		if not _may_update(game_uid):
+			continue
 		if not plan_update(read_record(game_uid), Session.files(game_uid), host_os).is_empty():
 			count += 1
 	return count

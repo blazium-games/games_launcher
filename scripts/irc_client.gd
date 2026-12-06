@@ -46,6 +46,11 @@ var _join_times: Array = []
 var _outbox: Array = []
 var _last_out_ms: int = 0
 var _state_shown: String = ""
+var _tls_options_for_tests: TLSOptions = null
+
+
+func set_tls_options_for_tests(opts: TLSOptions) -> void:
+	_tls_options_for_tests = opts
 
 
 func _ready() -> void:
@@ -59,7 +64,19 @@ func _ready() -> void:
 ## Starts the one connection for a signed-in session, in the background.
 func begin_session() -> void:
 	login_refused = false
+	sync_account()
 	connect_session()
+
+
+## Ensures ChatStore has bound the signed-in account before tabs or wanted games are recorded.
+func sync_account() -> void:
+	if ChatStore.account() != "" or not Session.is_authenticated():
+		return
+	var acct := str(Session.profile.get("username", "")).strip_edges()
+	if acct == "":
+		acct = str(Session.irc_session().get("username", "")).strip_edges()
+	if acct != "":
+		ChatStore.set_account(acct)
 
 
 ## Opens the connection unless one is open, opening, or already waiting to retry.
@@ -107,7 +124,8 @@ func _process(_delta: float) -> void:
 		var tcp_status := _tcp.get_status()
 		if tcp_status == StreamPeerTCP.STATUS_CONNECTED:
 			_tls = StreamPeerTLS.new()
-			if _tls.connect_to_stream(_tcp, _host, TLSOptions.client()) != OK:
+			var tls_opts := _tls_options_for_tests if _tls_options_for_tests != null else TLSOptions.client()
+			if _tls.connect_to_stream(_tcp, _host, tls_opts) != OK:
 				note_disconnect()
 			return
 		if tcp_status == StreamPeerTCP.STATUS_ERROR or tcp_status == StreamPeerTCP.STATUS_NONE or Time.get_ticks_msec() - _started_ms > CONNECT_MS:
@@ -145,7 +163,8 @@ func _process(_delta: float) -> void:
 	if available <= 0:
 		return
 	var got: Array = _tls.get_data(available)
-	if got.size() < 2 or not (got[1] is PackedByteArray):
+	if got.size() < 2 or int(got[0]) != OK or not (got[1] is PackedByteArray):
+		note_disconnect()
 		return
 	_last_rx_ms = Time.get_ticks_msec()
 	for row in push_bytes(got[1]):
@@ -166,6 +185,7 @@ func join_game(game_uid: String) -> void:
 	var uid := game_uid.strip_edges().to_lower()
 	if game_join_line(uid).is_empty():
 		return
+	sync_account()
 	ChatStore.want_game(uid)
 	if not _active_joins.has(uid) and not _pending_joins.has(uid):
 		_pending_joins.append(uid)
@@ -218,10 +238,11 @@ func send_message(target: String, text: String) -> Dictionary:
 		return {"ok": false, "queued": false, "error": ChatStore.limit_text(false)}
 	var now_unix := int(Time.get_unix_time_from_system())
 	if connected and registered and _tls != null:
-		_send(command)
-		ChatStore.add_line(key, nick, clean, now_unix, true)
-		line.emit(target, nick, clean, now_unix)
-		return {"ok": true, "queued": false}
+		if _send(command):
+			ChatStore.add_line(key, nick, clean, now_unix, true)
+			line.emit(target, nick, clean, now_unix)
+			return {"ok": true, "queued": false}
+		note_disconnect()
 	if login_refused or _outbox.size() >= OUTBOX_MAX:
 		return {"ok": false, "queued": false, "error": "Chat is not connected, so the message was not sent."}
 	var id := ChatStore.add_line(key, nick, clean, now_unix, true, "chat", "sending")
@@ -244,8 +265,11 @@ func _pump_outbox(now: int) -> void:
 	if _outbox.is_empty() or not (connected and registered) or now - _last_out_ms < OUTBOX_PACE_MS:
 		return
 	var item: Dictionary = _outbox.pop_front()
+	if not _send(str(item["command"])):
+		_outbox.push_front(item)
+		note_disconnect()
+		return
 	_last_out_ms = now
-	_send(str(item["command"]))
 	ChatStore.set_line_state(str(item["key"]), int(item["id"]), "sent")
 
 
@@ -289,10 +313,10 @@ func send_invite(username: String, game_uid: String) -> bool:
 	return send_privmsg(username, "PLAY:%s" % game_uid)
 
 
-func _send(text: String) -> void:
+func _send(text: String) -> bool:
 	if _tls == null or text.contains(String.chr(13)) or text.contains("\n") or text.contains(String.chr(0)):
-		return
-	_tls.put_data((text + String.chr(13) + "\n").to_utf8_buffer())
+		return false
+	return _tls.put_data((text + String.chr(13) + "\n").to_utf8_buffer()) == OK
 
 
 func _finish_login() -> void:
@@ -541,7 +565,11 @@ func _on_line(raw: String) -> void:
 	var text := str(params[1])
 	var now_unix := int(Time.get_unix_time_from_system())
 	if text.begins_with("PLAY:"):
-		var uid := accept_play_invite(target, from_nick, text, Session.is_friend(from_nick))
+		var known_friend := Session.is_friend(from_nick)
+		if not known_friend and Session.may_refresh_friends():
+			Session.invalidate_friends()
+			known_friend = Session.is_friend(from_nick)
+		var uid := accept_play_invite(target, from_nick, text, known_friend)
 		if uid != "":
 			invite.emit(from_nick, uid)
 			var invite_key := _key_for(from_nick, true)
@@ -549,7 +577,7 @@ func _on_line(raw: String) -> void:
 				var title := Session.game_title(uid)
 				ChatStore.add_line(invite_key, from_nick, play_invite_line(from_nick, title), now_unix, false, "invite", "sent", {"uid": uid}, true)
 		return
-	var where := from_nick if target == nick else target
+	var where := from_nick if target.to_lower() == nick.to_lower() else target
 	line.emit(where, from_nick, text, now_unix)
 	var key := _key_for(where, true)
 	if key == "":
@@ -570,7 +598,7 @@ func play_invite_uid(channel: String, text: String, friend: bool) -> String:
 func accept_play_invite(target: String, from_nick: String, text: String, friend: bool) -> String:
 	if from_nick.strip_edges().is_empty():
 		return ""
-	if nick != "" and target != nick:
+	if nick != "" and target.to_lower() != nick.to_lower():
 		return ""
 	return play_invite_uid(target, text, friend)
 
@@ -586,6 +614,7 @@ func bind_joined_channel(pages: Dictionary, channel: String) -> String:
 		name = name.substr(1)
 	if not name.begins_with("#"):
 		return ""
+	var low := name.to_lower()
 	var best_key := ""
 	var best_len := 0
 	for key in pages.keys():
@@ -595,7 +624,8 @@ func bind_joined_channel(pages: Dictionary, channel: String) -> String:
 		var uid := id.substr(5)
 		if uid == "":
 			continue
-		if name == game_channel(uid) or name == "#game-" + uid or name == "#" + uid or name.ends_with("-" + uid):
+		var uid_low := uid.to_lower()
+		if low == game_channel(uid).to_lower() or low == "#game-" + uid_low or low == "#" + uid_low or low.ends_with("-" + uid_low):
 			if uid.length() > best_len:
 				best_len = uid.length()
 				best_key = id
@@ -625,7 +655,7 @@ func refuse_login(reason: String) -> void:
 		_tcp = null
 	var text := "Chat login failed"
 	var detail := reason.strip_edges()
-	if detail != "" and detail != nick:
+	if detail != "" and detail.to_lower() != nick.to_lower():
 		text += ": " + detail
 	status.emit(text)
 

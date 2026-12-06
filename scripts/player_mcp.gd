@@ -21,6 +21,7 @@ const TOOLS := [
 	["friends", "List friends and requests", {}],
 	["friends_playing", "What friends are playing", {}],
 	["friend_request", "Send a friend request after confirm", {"username": "string"}],
+	["friend_respond", "Accept or decline a pending incoming friend request after confirm", {"username": "string", "request_uid": "string", "accept": "boolean"}],
 	["unfriend", "Remove a friend, or take back a friend request that has not been answered, after confirm", {"username": "string"}],
 	["open_friends", "Open the friends window", {}],
 	["open_chat", "Open a friend or game chat tab", {"kind": "string", "target": "string"}],
@@ -28,10 +29,13 @@ const TOOLS := [
 	["invite", "Invite a friend to a game after confirm", {"username": "string", "game_uid": "string"}],
 	["join_channel", "Join a game channel", {"game_uid": "string"}],
 	["cli_status", "Where blazium-cli is on this computer, its version, whether a terminal finds it by name, and whether the launcher has its own copy to install. Reads only", {}],
+	["launcher_state", "Read current page, notice, pending confirm dialog, helper windows, chat summary, and install counts. Reads only; never returns secrets or tokens", {}],
+	["chat_state", "Inspect IRC connection state, joined game channels, outbox queue, and open chat tabs without sending anything", {}],
+	["uri_check", "Validate a blazium:// URI and return its parsed route plan without navigating or changing state", {"uri": "string"}],
 ]
 
 ## Every tool except these needs a signed-in account. They answer before anything is shown to the person.
-const PUBLIC_TOOLS := ["sign_in", "session", "sign_out", "search", "open_listing", "game_status", "uninstall", "cli_status"]
+const PUBLIC_TOOLS := ["sign_in", "session", "sign_out", "search", "open_listing", "game_status", "uninstall", "cli_status", "launcher_state", "uri_check"]
 const SIGN_IN_FIRST := "Not signed in. Call sign_in first, then try again."
 ## Arguments a tool cannot run without. A missing one is refused by name instead of reaching the service.
 const REQUIRED := {
@@ -47,11 +51,13 @@ const REQUIRED := {
 	"join_channel": ["game_uid"],
 	"redeem": ["code"],
 	"friend_request": ["username"],
+	"friend_respond": ["accept"],
 	"unfriend": ["username"],
 	"invite": ["username", "game_uid"],
 	"open_chat": ["target"],
 	"send_message": ["target", "text"],
 	"search": ["q"],
+	"uri_check": ["uri"],
 }
 
 
@@ -93,10 +99,11 @@ func _sign_in(open_browser: bool) -> Dictionary:
 		return {"ok": false, "error": Session.login_error}
 	return {"ok": true, "signed_in": false, "pending": true, "session": Session.status(), "message": "Sign-in started. Call session for the link and code, open the link in a browser, and call session again to see when it is done."}
 
+
 ## Why a call cannot run yet, or an empty dictionary when it can.
 func refusal(args: Dictionary, name: String) -> Dictionary:
 	for key in REQUIRED.get(name, []):
-		if str(args.get(key, "")).strip_edges().is_empty():
+		if not args.has(key) or str(args.get(key, "")).strip_edges().is_empty():
 			return {"ok": false, "error": "%s is required" % key}
 	if not PUBLIC_TOOLS.has(name) and not Session.is_authenticated():
 		return {"ok": false, "error": SIGN_IN_FIRST, "needs_sign_in": true}
@@ -113,6 +120,125 @@ func _outcome(id: String, result: Dictionary, done: String) -> void:
 	var text := done if okay else Session.error_text(result)
 	last_action = {"id": id, "ok": okay, "message": text}
 	Shell.show_flash(text)
+
+
+func launcher_state_snapshot() -> Dictionary:
+	var safe_extra := {}
+	for key in ["uid", "channel", "q", "username", "launch"]:
+		if Shell.pending_extra.has(key):
+			safe_extra[key] = Shell.pending_extra[key]
+	if Shell.pending_extra.has("code"):
+		safe_extra["has_code"] = not str(Shell.pending_extra.get("code", "")).is_empty()
+	var confirm_title := ""
+	if Confirm._title != null:
+		confirm_title = Confirm._title.text
+	return {
+		"ok": true,
+		"signed_in": Session.is_authenticated(),
+		"page": Shell.pending_page,
+		"extra": safe_extra,
+		"notice": Shell.notice,
+		"pending_uri": Session.pending_uri,
+		"last_action": last_action,
+		"confirm": {
+			"pending": Confirm.is_pending(),
+			"id": Confirm._pending_id,
+			"title": confirm_title,
+			"body": Confirm.pending_body() if Confirm.is_pending() else "",
+		},
+		"windows": {
+			"friends_open": Shell._friends != null and Shell._friends.visible,
+			"chat_open": Shell._chats != null and Shell._chats.visible,
+		},
+		"chat": {
+			"state": IrcClient.state_text(),
+			"connected": IrcClient.connected,
+			"registered": IrcClient.registered,
+			"login_refused": IrcClient.login_refused,
+			"unread_total": ChatStore.total_unread(),
+			"tab_count": ChatStore.order.size(),
+		},
+		"installs": {
+			"installed_count": Installs.installed_game_uids().size(),
+			"revoked_count": Installs.revoked_game_uids().size(),
+			"pending_updates": Installs.pending_update_count() if Session.is_authenticated() else 0,
+		},
+	}
+
+
+func chat_state_snapshot() -> Dictionary:
+	var tabs: Array = []
+	for key in ChatStore.order:
+		var conv := ChatStore.get_conv(str(key))
+		var raw_lines: Array = conv.get("lines", [])
+		var recent: Array = []
+		var start := maxi(0, raw_lines.size() - 10)
+		for i in range(start, raw_lines.size()):
+			var entry: Dictionary = raw_lines[i]
+			recent.append({
+				"at": int(entry.get("at", 0)),
+				"nick": str(entry.get("nick", "")),
+				"text": str(entry.get("text", "")),
+				"mine": bool(entry.get("mine", false)),
+				"kind": str(entry.get("kind", "chat")),
+				"state": str(entry.get("state", "sent")),
+			})
+		tabs.append({
+			"key": str(key),
+			"title": str(conv.get("title", "")),
+			"game": bool(conv.get("game", false)),
+			"uid": str(conv.get("uid", "")),
+			"channel": str(conv.get("channel", "")),
+			"unread": int(conv.get("unread", 0)),
+			"line_count": raw_lines.size(),
+			"recent_lines": recent,
+		})
+	return {
+		"ok": true,
+		"state": IrcClient.state_text(),
+		"connected": IrcClient.connected,
+		"registered": IrcClient.registered,
+		"login_refused": IrcClient.login_refused,
+		"nick": IrcClient.nick,
+		"outbox_size": IrcClient.outbox_size(),
+		"pending_joins": IrcClient._pending_joins.duplicate(),
+		"active_joins": IrcClient._active_joins.duplicate(),
+		"wanted_games": ChatStore.wanted_games(),
+		"viewing": ChatStore.viewing,
+		"total_unread": ChatStore.total_unread(),
+		"tabs": tabs,
+	}
+
+
+func uri_check_snapshot(raw_uri: String) -> Dictionary:
+	var parsed: Dictionary = UriRouter.parse(raw_uri)
+	var valid := bool(parsed.get("ok", false))
+	return {
+		"ok": valid,
+		"parsed": parsed,
+		"route": UriRouter.route_plan(parsed) if valid else "",
+		"requires_account": valid and str(parsed.get("host", "")) != "launcher",
+	}
+
+
+func _resolve_friend_request(req_uid: String, username: String) -> Dictionary:
+	if not req_uid.is_empty():
+		return {"uid": req_uid, "username": username if not username.is_empty() else req_uid}
+	var list := Session.friends()
+	if not Session.ok(list):
+		return {"error": Session.error_text(list)}
+	for bucket in ["requests", "incoming"]:
+		var rows = list.get(bucket, [])
+		if not (rows is Array):
+			continue
+		for row in rows:
+			if not (row is Dictionary):
+				continue
+			var who := str(row.get("username", "")).strip_edges().to_lower()
+			var uid := str(row.get("uid", row.get("request_uid", ""))).strip_edges()
+			if who == username and not uid.is_empty():
+				return {"uid": uid, "username": who}
+	return {"error": "No pending friend request from %s" % username}
 
 
 func _run(args: Dictionary, name: String) -> Dictionary:
@@ -156,7 +282,8 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			var title := Session.display_name(Session.game_title(game_uid), game_uid)
 			var running := Installs.is_running(game_uid)
 			return Confirm.ask("uninstall", "Uninstall %s?" % title, Installs.uninstall_prompt(title, running), func ():
-				Installs.uninstall(game_uid, true)
+				var removed := Installs.uninstall(game_uid, true)
+				_outcome("uninstall", removed, "%s uninstalled" % title)
 			)
 		"launch":
 			return Installs.launch(str(args.get("game_uid", "")))
@@ -190,9 +317,13 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			return Confirm.ask("top_up", "Add funds?", Session.card_checkout_text(cents), func ():
 				var created := Session.create_top_up(cents)
 				var url := str(created.get("checkout_url", ""))
-				if not url.is_empty():
-					External.open(url)
-				Shell.poll_top_up(str(created.get("top_up_uid", "")))
+				var top_up_uid := str(created.get("top_up_uid", ""))
+				if not Session.ok(created) or url.is_empty() or top_up_uid.is_empty():
+					_outcome("top_up", created if not Session.ok(created) else {"ok": false, "error": "Could not start card checkout"}, "")
+					return
+				External.open(url)
+				_outcome("top_up", {"ok": true}, "Opened card Checkout in your browser")
+				Shell.poll_top_up(top_up_uid)
 			)
 		"redeem":
 			return Confirm.ask("redeem", "Redeem this key?", str(args.get("code", "")), func ():
@@ -211,6 +342,25 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			return Confirm.ask("friend", "Send friend request?", "Send a friend request to %s" % who, func ():
 				_outcome("friend", Session.send_friend_request(who), "Friend request sent to %s" % who)
 			)
+		"friend_respond":
+			if typeof(args.get("accept")) != TYPE_BOOL:
+				return {"ok": false, "error": "accept must be true or false"}
+			var accept := bool(args.get("accept"))
+			var req_uid := str(args.get("request_uid", "")).strip_edges()
+			var requester := str(args.get("username", "")).strip_edges().to_lower()
+			if req_uid.is_empty() and requester.is_empty():
+				return {"ok": false, "error": "request_uid or username is required"}
+			var resolved := _resolve_friend_request(req_uid, requester)
+			if resolved.has("error"):
+				return {"ok": false, "error": str(resolved["error"])}
+			var target_uid := str(resolved["uid"])
+			var target_name := str(resolved["username"])
+			var verb := "Accept" if accept else "Decline"
+			return Confirm.ask("friend_respond", "%s %s?" % [verb, target_name], "%s friend request from %s" % [verb, target_name], func ():
+				var res := Session.respond_friend_request(target_uid, accept)
+				var done := "Accepted friend request from %s" % target_name if accept else "Declined friend request from %s" % target_name
+				_outcome("friend_respond", res, done)
+			)
 		"unfriend":
 			var former := str(args.get("username", "")).strip_edges().to_lower()
 			return Confirm.ask("unfriend", "Remove %s?" % former, "%s will be removed from your friends, or their pending request taken back." % former, func ():
@@ -220,11 +370,23 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			Shell.open_friends()
 			return {"ok": true}
 		"open_chat":
-			if str(args.get("kind", "")) == "game":
-				Shell.open_chat_game(str(args.get("target", "")))
+			var chat_kind := str(args.get("kind", "")).strip_edges().to_lower()
+			var chat_target := str(args.get("target", "")).strip_edges()
+			if chat_kind != "" and chat_kind != "friend" and chat_kind != "game":
+				return {"ok": false, "error": "kind must be friend or game"}
+			var want_game := chat_kind == "game" or (chat_kind == "" and UriRouter.valid_uid(chat_target))
+			if want_game:
+				if not UriRouter.valid_uid(chat_target):
+					return {"ok": false, "error": "target must be a valid game uid"}
+				Shell.open_chat_game(chat_target)
 			else:
-				Shell.open_chat_friend(str(args.get("target", "")))
-			return {"ok": true}
+				if not IrcClient.target_ok(chat_target):
+					return {"ok": false, "error": "target must be a valid username"}
+				Shell.open_chat_friend(chat_target)
+			var chat_key := ChatStore.key_game(chat_target) if want_game else ChatStore.key_friend(chat_target)
+			if not ChatStore.has(chat_key):
+				return {"ok": false, "error": ChatStore.limit_text(want_game)}
+			return {"ok": true, "kind": "game" if want_game else "friend", "key": chat_key}
 		"send_message":
 			# A game uid means that game's chat; otherwise the target is a friend or a channel name.
 			var raw_target := str(args.get("target", "")).strip_edges()
@@ -257,4 +419,10 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			IrcClient.join_game(str(args.get("game_uid", "")))
 			Shell.open_chat_game(str(args.get("game_uid", "")))
 			return {"ok": true}
+		"launcher_state":
+			return launcher_state_snapshot()
+		"chat_state":
+			return chat_state_snapshot()
+		"uri_check":
+			return uri_check_snapshot(str(args.get("uri", "")))
 	return {"ok": false, "error": "unknown tool"}

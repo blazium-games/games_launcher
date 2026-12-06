@@ -813,7 +813,7 @@ func _listing(uid: String, launch_if_owned: bool) -> void:
 	_changelog(uid, body, snap.get("changelog", {}), details if wide else _body)
 	_game_extras(uid, body, details if wide else _body)
 	if (owned or bool(snap.get("free", false))) and launch_if_owned and Installs.is_installed(uid):
-		Installs.launch(uid)
+		_launch(uid)
 
 
 ## Screenshots, the facts a person decides on, tags, similar games, and links. The screenshots in the
@@ -1077,6 +1077,56 @@ func _install_prompt(uid: String, channel: String) -> void:
 	var chosen := channel.strip_edges().to_lower()
 	if chosen == "":
 		chosen = "stable"
+	var offer := Installs.offer_for(uid)
+	var record := Installs.read_record(uid)
+	var state := Installs.prompt_state(
+		Installs.is_installed(uid), not offer.is_empty(), Session.may_play(uid), Session.library_is_live(),
+		str(record.get("channel", "")), channel.strip_edges().to_lower())
+	match state:
+		"revoked":
+			_set_title(title)
+			_body.add_child(_line("%s is installed, but it is not in your library any more." % title))
+			_action("Uninstall", func () -> void:
+				_confirm_uninstall(uid, title)
+			)
+			return
+		"buy":
+			_set_title(title)
+			_body.add_child(_line("Buy this game before installing."))
+			_action("View store page", func () -> void:
+				Shell.show_play_card(uid)
+			)
+			return
+		"update":
+			_set_title("Update %s?" % title)
+			_body.add_child(_line("A newer version of %s is on the %s channel." % [title, str(offer.get("channel", chosen))]))
+			_action("Update", func () -> void:
+				Shell.install_game(uid, str(offer.get("channel", chosen)))
+			)
+			_action("Play current version", func () -> void:
+				_launch(uid)
+			)
+			return
+		"installed":
+			_set_title(title)
+			_body.add_child(_line("%s is already installed." % title))
+			_action("Play", func () -> void:
+				_launch(uid)
+			)
+			_action("Reinstall", func () -> void:
+				Shell.install_game(uid, str(record.get("channel", chosen)))
+			)
+			return
+		"switch":
+			_set_title("Switch %s to %s?" % [title, chosen])
+			_body.add_child(_line("%s is installed on the %s channel. This downloads the %s channel instead." % [title, str(record.get("channel", "")), chosen]))
+			_action("Switch to %s" % chosen, func () -> void:
+				Shell.install_game(uid, channel)
+			)
+			_action("Play current version", func () -> void:
+				_launch(uid)
+			)
+			return
 	_set_title("Install %s (%s)?" % [title, chosen])
 	_body.add_child(_line("This downloads %s on the %s channel." % [title, chosen]))
 	var mod := Installs.mod_plan(Session.files(uid))

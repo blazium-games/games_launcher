@@ -4,7 +4,7 @@ extends Node
 signal progress(game_uid: String, received: int, total: int)
 signal changed(game_uid: String)
 
-const CHANNELS := ["stable", "beta", "dev", "custom"]
+const CHANNELS := ["stable", "alpha", "beta", "dev", "custom"]
 const STALL_MS := 20000
 const OVERALL_MS := 30 * 60 * 1000
 const MAX_DOWNLOAD_BYTES := 32 * 1024 * 1024 * 1024
@@ -401,7 +401,7 @@ func pick_from_rows(rows: Variant, channel: String, host_os: String) -> String:
 
 ## browser_instead is true when this computer has no download and a web build can be played.
 func browser_instead(rows: Variant, host_os: String) -> bool:
-	if pick_from_rows(rows, "stable", host_os) != "" or pick_from_rows(rows, "beta", host_os) != "":
+	if pick_from_rows(rows, "stable", host_os) != "" or pick_from_rows(rows, "alpha", host_os) != "" or pick_from_rows(rows, "beta", host_os) != "":
 		return false
 	if not (rows is Array):
 		return false
@@ -432,7 +432,13 @@ func pick_file(game_uid: String, channel: String) -> String:
 
 
 func plan_update(record: Dictionary, listing: Dictionary, host_os: String) -> Dictionary:
-	var chosen := resolve_channel(str(record.get("channel", "")), str(listing.get("channel", "")))
+	var installed := str(record.get("channel", "")).strip_edges().to_lower()
+	var followed := str(listing.get("channel", "")).strip_edges().to_lower()
+	var chosen := resolve_channel(installed, followed)
+	# The account's follow wins when the files API names stable, alpha, or beta
+	# and that is not the channel already installed. The offer is only a plan.
+	if (followed == "stable" or followed == "alpha" or followed == "beta") and followed != installed and CHANNELS.has(followed):
+		chosen = followed
 	if chosen.is_empty():
 		return {}
 	var latest := pick_from_rows(listing.get("files", []), chosen, host_os)

@@ -99,6 +99,8 @@ func _uri(router: Node) -> void:
 	check(bool(dev.get("ok", false)) and str(dev.get("channel", "")) == "dev", "dev channel")
 	var custom: Dictionary = router.parse("blazium://install/%s?channel=Custom" % uid)
 	check(bool(custom.get("ok", false)) and str(custom.get("channel", "")) == "custom", "custom channel")
+	var alpha: Dictionary = router.parse("blazium://install/%s?channel=alpha" % uid)
+	check(bool(alpha.get("ok", false)) and str(alpha.get("channel", "")) == "alpha", "alpha channel")
 	var beta: Dictionary = router.parse("blazium://install/%s?channel=beta" % uid)
 	check(bool(beta.get("ok", false)) and str(beta.get("channel", "")) == "beta", "beta channel")
 	var bad: Dictionary = router.parse("blazium://install/%s?channel=nightly" % uid)
@@ -130,6 +132,14 @@ func _channels(installs: Node) -> void:
 	check(same.is_empty(), "current file is not an update")
 	var beta_offer: Dictionary = installs.plan_update({"file_uid": "old", "channel": "beta", "build_id": "old"}, {"files": rows}, "windows")
 	check(str(beta_offer.get("file_uid", "")) == "beta-file" and str(beta_offer.get("channel", "")) == "beta", "beta install stays on beta")
+	var alpha_rows: Array = rows.duplicate()
+	alpha_rows.append({"file_uid": "alpha-file", "os": "windows", "channel": "alpha", "downloadable": true, "latest": true, "build_id": "b4"})
+	var followed: Dictionary = installs.plan_update({"file_uid": "stable-file", "channel": "stable"}, {"channel": "alpha", "files": alpha_rows}, "windows")
+	check(str(followed.get("file_uid", "")) == "alpha-file" and str(followed.get("channel", "")) == "alpha", "a follow of alpha offers that channel")
+	var alpha_web: Array = [{"file_uid": "alpha-web", "os": "web", "channel": "alpha", "downloadable": true, "latest": true}]
+	check(installs.browser_instead(alpha_web, "windows"), "an alpha web build plays in the browser")
+	var alpha_desktop: Array = [{"file_uid": "alpha-win", "os": "windows", "channel": "alpha", "downloadable": true, "latest": true}, {"file_uid": "alpha-web", "os": "web", "channel": "alpha", "downloadable": true, "latest": true}]
+	check(not installs.browser_instead(alpha_desktop, "windows"), "an alpha desktop file is a download")
 	check(str(beta_offer.get("build_id", "")) == "b1", "update carries the build id")
 	var web_only: Array = [{"file_uid": "web-file", "os": "web", "channel": "stable", "downloadable": true, "latest": true}]
 	check(installs.pick_from_rows(web_only, "stable", "windows") == "", "a web row is never downloaded")

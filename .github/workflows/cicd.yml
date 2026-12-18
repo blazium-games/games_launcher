@@ -43,7 +43,7 @@ jobs:
           test -f packaging/linux/nfpm.yaml
           grep -q 'B1A21E00-6A4E-4C3A-9F10-6A7E1A0C4D21' packaging/windows/blazium-games.iss
           grep -q '39220' project.godot
-          grep -q 'crash_reporter/endpoint="https://crash.blazium.app/v1/reports"' project.godot
+          grep -q 'crash_reporter/endpoint="https://api.blazium.online/api/v1/public/crashes"' project.godot
           grep -q 'crash_reporter/app_id="blazium-launcher"' project.godot
           grep -q 'update apply --product launcher' scripts/launcher_updates.gd
           if git ls-files | grep -E '(^|/)\.env$|\.exe$|templates/'; then

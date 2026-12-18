@@ -663,7 +663,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          gh release download "v${VER}" --repo "$GITHUB_REPOSITORY" --dir dist
+          gh release download "launcher-v${VER}" --repo "$GITHUB_REPOSITORY" --dir dist
 
       - name: Upload Windows and Linux installers to Blazium Games via chauffeur
         env:

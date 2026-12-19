@@ -1,14 +1,80 @@
-# BlaziumLauncher
+<p align="center">
+  <img src="docs/media/banner.png" alt="Blazium Games Launcher: install, update and play your Blazium Games library on Windows and Linux" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://blazium.games/app"><b>Download</b></a> ·
+  <a href="https://blazium.games">Store</a> ·
+  <a href="https://docs.blazium.games/docs/storefront/desktop-app">Guide</a> ·
+  <a href="https://blazium.app/platform">About the platform</a> ·
+  <a href="https://github.com/blazium-games/support/issues">Support</a> ·
+  <a href="https://status.blazium.games">Status</a>
+</p>
+
+# Blazium Games Launcher
+
+The desktop app for [Blazium Games](https://blazium.games). Sign in once, and it keeps every game you own or downloaded for free in one library: it installs them, keeps them up to date and starts them. Friends, chat and game invites are built in, and `blazium://` links on the website open straight in the app.
+
+It runs on Windows 10 and 11 (64-bit) and on Linux (x86_64, `.deb`). It is free, it updates itself, and you don't need an account to download it.
+
+> This is the app for **playing** games. To make games with the Blazium Engine, you want [Blazium Hub](https://github.com/blazium-games/blazium-hub) instead. The two install side by side.
+
+<p align="center">
+  <img src="docs/media/launcher-tour.gif" alt="A walkthrough of the launcher: sign in, home, search, a game page, checkout, library, install, wallet, friends, chat and profile" width="900">
+</p>
+
+<sub>Every screen above uses the launcher's built-in sample data (<code>--ui-preview</code>), so no real account, game or payment appears. A full-quality version is in <a href="docs/media/launcher-tour.mp4">docs/media/launcher-tour.mp4</a>.</sub>
+
+## What you can do
+
+| | |
+|---|---|
+| <img src="docs/media/library.png" alt="Library with play, update, details and uninstall buttons" width="420"> | **Your library.** Every game you own, with Play, Install, Update and Uninstall. Updates are flagged, and you can play the version you already have. Games you removed from your account but still have installed are listed separately so you can clean them up. If you are offline, it shows your library from the last time it synced. |
+| <img src="docs/media/game.png" alt="A game page with price, editions, changelog and play button" width="420"> | **Game pages.** Price, editions and the changelog. From here you can play, chat in the game's channel, write a review or report a bug straight to the developer. |
+| <img src="docs/media/checkout.png" alt="Checkout offering pay with balance or pay by card" width="420"> | **Buying.** Pay from your Blazium Games balance or by card. Free games and donations work too, and you can redeem a game key. |
+| <img src="docs/media/wallet.png" alt="Wallet with available balance and add funds" width="420"> | **Wallet.** See your balance and credit, and add funds. Refunds go back to your balance. |
+| <img src="docs/media/friends.png" alt="Friends window with requests, friends and who is playing" width="420"> | **Friends.** Add people by username, accept requests, and see who is online and what they are playing. |
+| <img src="docs/media/chat.png" alt="Chat window with a friend tab and an invite button" width="420"> | **Chat.** One tab per friend and per game, on the Blazium Games chat network. The launcher asks before it sends a message or a game invite. |
+
+It also:
+
+- opens `blazium://install/<game>`, `blazium://game/<game>` and `blazium://buy/<game>` links from the store;
+- signs you in through your browser, with a link you can open on any device if the browser doesn't start;
+- can install and update the `blazium-cli` command line tool for you from the Profile page;
+- starts the Blazium crash reporter if it ever crashes, so you can choose to send a report.
+
+## Install
+
+1. Go to [blazium.games/app](https://blazium.games/app). It shows the current version, file names, sizes and checksums.
+2. **Windows:** run the signed setup, `BlaziumLauncher-Setup-<version>.exe`.
+   **Linux:** `sudo apt install ./blazium-games_<version>_amd64.deb`
+3. Open Blazium Games and sign in.
+
+There is no macOS or arm64 build. Once installed, the app updates itself.
+
+## For developers
+
+Want your game in players' libraries? Publish it on [Blazium Games](https://blazium.games) and upload builds with the `chauffeur` CLI (`npm install -g @blazium-games/cli`). The [platform overview](https://blazium.app/platform) and the [docs](https://docs.blazium.games) cover pages, builds, payments, multiplayer and the SDKs.
+
+To work on the launcher itself, open this folder in the Blazium editor. `--ui-preview` fills it with sample data, and `scripts/ui_shots.gd` takes a screenshot of every screen:
+
+```bash
+blazium --path . --script res://scripts/ui_shots.gd -- --hold-boot --ui-preview --shots ./shots
+```
+
+## Reference
+
+### Install details
 
 Desktop player for [Blazium Games](https://blazium.games). It installs and plays store games. It is not [BlaziumHub](https://github.com/blazium-games/blazium-hub), which installs editors.
 
-## Install
+
 
 Download BlaziumLauncher from [blazium.games/app](https://blazium.games/app). That page shows the version, filenames, sizes, and checksums from the launcher catalog. Windows 10 or 11, 64-bit: run the signed setup. The program is `BlaziumLauncher.exe` at `{autopf}\Blazium\Games`, with `crash_reporter.exe` beside it. `blazium-cli` and `chauffeur` live in `{autopf}\Blazium`, next to `Engine` (BlaziumHub). Crash reports go to `https://crash.blazium.app/v1/reports`. Linux is the Debian package `blazium-games_<version>_amd64.deb` (installs to `/opt/blazium/games` with `sudo apt install ./blazium-games_<version>_amd64.deb`). There is no arm64 or macOS build. An installed app updates itself from the catalog.
 
 The release job also publishes the installers to `https://cdn.blazium.online/launcher/<version>/` and the catalog to `https://cdn.blazium.online/launcher/launcher.json`. The launcher, its installer and chauffeur come from the games CDN, `cdn.blazium.online`. BlaziumHub, `blazium-cli` and `crash_reporter` come from the engine CDN, `cdn.blazium.app`. `blazium-cli update` reads the games CDN catalog first and falls back to the `launcher.json` on the GitHub release. The upload uses the `DO_ACCESS_KEY`, `DO_SECRET_KEY`, `DO_SPACE_NAME` and `DO_SPACE_REGION` secrets from the `production` environment, so it waits for an approval.
 
-## Platform
+### Platform links
 
 - Docs: [docs.blazium.games](https://docs.blazium.games) and the map [llms.txt](https://docs.blazium.games/llms.txt)
 - Skills: `npm install @blazium-games/skills`, or Cursor Settings > Plugins > `blazium-games/games_skill`. Index: [SKILL_TREE.md](https://github.com/blazium-games/games_skill/blob/master/SKILL_TREE.md)
@@ -17,7 +83,7 @@ The release job also publishes the installers to `https://cdn.blazium.online/lau
 - Launcher: BlaziumLauncher at `{autopf}\Blazium\Games` on Windows. Shared tools are in `{autopf}\Blazium`. Setup from [Releases](https://github.com/blazium-games/games_launcher/releases), guide at [desktop app](https://docs.blazium.games/docs/storefront/desktop-app)
 - Support: [blazium-games/support](https://github.com/blazium-games/support/issues). Status: [status.blazium.games](https://status.blazium.games)
 
-## This repo
+### How this repo works
 
 Library, friends, and game chat on `irc.blazium.online`. It does not replace a BlaziumHub install. When `blazium-cli` is already installed, this installer leaves BlaziumHub's `blazium://` handler and `hub_remote.json` alone. Either installer can download the other into the same `{autopf}\Blazium` root.
 
@@ -36,11 +102,11 @@ CI builds the launcher only with the `blazium-games/games_module` release pinned
 python3 ci/templates_pin.py pin --tag <templates tag> --dir <download dir> <editor and template asset names>
 ```
 
-### Forks and pull requests
+#### Forks and pull requests
 
 The launcher source is public, but the export templates are not. They come from private `games_module` releases, and the export job needs the `GAMES_MODULE_READ_TOKEN` secret. The `check` job (env example, packaging files, Python and Godot tests) runs for everyone, including forks. The `export`, `package-*` and `release` jobs run only on `main` in this repository, so a fork cannot produce a signed installer. Run the project from the Blazium editor to develop locally.
 
-## Licenses and notices
+### Licenses and notices
 
 - This repository is MIT licensed, see [LICENSE](LICENSE).
 - The installers ship `LAUNCHER_LICENSE.txt`, `NOTICE.txt`, `ENGINE_LICENSE.txt` and `ENGINE_COPYRIGHT.txt` (the engine's MIT license and third-party notices) from `packaging/notices/`. Refresh the `ENGINE_*` files when `ci/templates.lock.json` points at a new engine build.

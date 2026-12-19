@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 SKIP_DIRS = {".git", ".godot", ".pytest_cache", "__pycache__", "export", "templates", "Output"}
 SKIP_FILES = {".env"}  # local only, gitignored
-BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".ico", ".exe", ".pck", ".zip", ".woff", ".woff2", ".ttf", ".otf"}
+BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".ico", ".exe", ".pck", ".zip", ".woff", ".woff2", ".ttf", ".otf"}
 
 SECRET_PATTERNS = {
     "GitHub OAuth token": re.compile(r"\bgho_[A-Za-z0-9]{30,}"),

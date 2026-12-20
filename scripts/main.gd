@@ -1206,6 +1206,18 @@ func _play(uid: String) -> void:
 		_action("Play", func () -> void:
 			_launch(uid)
 		)
+		if Installs.is_screensaver(uid) and Installs.os_name() == "windows":
+			_action("Set as screensaver", func () -> void:
+				_screensaver_note(Installs.install_windows_screensaver(uid), "Windows is opening the screensaver install dialog.")
+			)
+			_action("Screensaver settings", func () -> void:
+				_screensaver_note(Installs.configure_screensaver(uid), "The screensaver settings are opening.")
+			)
+	if state == "running":
+		_action("Stop", func () -> void:
+			var stopped := Installs.stop(uid)
+			_note("%s is stopped." % name if bool(stopped.get("ok", false)) else str(stopped.get("error", "Could not stop it.")))
+		)
 	if not offer.is_empty():
 		_action("Update", func () -> void:
 			Shell.install_game(uid, str(offer.get("channel", "stable")))
@@ -1796,6 +1808,14 @@ func _launch(uid: String) -> void:
 	var result := Installs.launch(uid)
 	if bool(result.get("ok", false)):
 		_note("Started. It opens in its own window.")
+	else:
+		_note(_err(result))
+
+
+# _screensaver_note reports a screensaver action. ok_text is shown when Windows took the request.
+func _screensaver_note(result: Dictionary, ok_text: String) -> void:
+	if bool(result.get("ok", false)):
+		_note(ok_text)
 	else:
 		_note(_err(result))
 

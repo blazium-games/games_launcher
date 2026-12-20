@@ -157,6 +157,21 @@ func launch(game_uid: String) -> Dictionary:
 		return {"ok": false, "error": "Not installed"}
 	if is_running(game_uid):
 		return {"ok": true, "status": "running"}
+	var check := _verified_launch(game_uid)
+	if not bool(check.get("ok", false)):
+		return check
+	var exe := str(check["exe"])
+	var pid := OS.create_process(exe, launch_args(exe))
+	if pid <= 0:
+		return {"ok": false, "error": launch_failure_text(exe)}
+	_procs[game_uid] = pid
+	changed.emit(game_uid)
+	return {"ok": true, "status": "running", "pid": pid}
+
+
+# _verified_launch returns the installed launch file when it is still inside the game folder
+# and still matches the hash recorded at install. Every launch path goes through it.
+func _verified_launch(game_uid: String) -> Dictionary:
 	var exe := FileAccess.get_file_as_string(_marker(game_uid)).strip_edges()
 	if not _path_in_game(game_uid, exe):
 		return {"ok": false, "error": "Installed file is outside the game folder"}
@@ -168,12 +183,72 @@ func launch(game_uid: String) -> Dictionary:
 		return {"ok": false, "error": "Reinstall this game. Its launch file was not verified at install."}
 	if _file_sha256(exe) != want:
 		return {"ok": false, "error": "The launch file changed after install. Reinstall this game."}
-	var pid := OS.create_process(exe, [])
+	return {"ok": true, "exe": exe}
+
+
+# is_screensaver_file is true for a Windows screensaver (.scr). It is a normal program that Windows
+# runs with /s (full screen), /c (settings), or /p <hwnd> (preview).
+static func is_screensaver_file(path: String) -> bool:
+	return path.strip_edges().get_file().to_lower().ends_with(".scr")
+
+
+# launch_args are the command-line arguments that start a launch file. A screensaver runs full screen.
+static func launch_args(path: String) -> PackedStringArray:
+	if is_screensaver_file(path):
+		return PackedStringArray(["/s"])
+	return PackedStringArray()
+
+
+# is_screensaver is true when the installed launch file is a screensaver.
+func is_screensaver(game_uid: String) -> bool:
+	return is_installed(game_uid) and is_screensaver_file(FileAccess.get_file_as_string(_marker(game_uid)))
+
+
+# configure_screensaver opens the screensaver's own settings dialog (/c).
+func configure_screensaver(game_uid: String) -> Dictionary:
+	if not Session.may_play(game_uid):
+		return {"ok": false, "error": "You do not own this game"}
+	var check := _verified_launch(game_uid)
+	if not bool(check.get("ok", false)):
+		return check
+	var exe := str(check["exe"])
+	if not is_screensaver_file(exe):
+		return {"ok": false, "error": "This game is not a screensaver"}
+	var pid := OS.create_process(exe, PackedStringArray(["/c"]))
 	if pid <= 0:
-		return {"ok": false, "error": launch_failure_text(exe)}
-	_procs[game_uid] = pid
+		return {"ok": false, "error": "Could not open the screensaver settings"}
+	return {"ok": true, "pid": pid}
+
+
+# install_windows_screensaver hands the verified .scr to Windows, which copies it into the Windows
+# folder and opens the Screen Saver install dialog. The person chooses whether to make it active.
+func install_windows_screensaver(game_uid: String) -> Dictionary:
+	if not Session.may_play(game_uid):
+		return {"ok": false, "error": "You do not own this game"}
+	if os_name() != "windows":
+		return {"ok": false, "error": "Screensavers install on Windows only"}
+	var check := _verified_launch(game_uid)
+	if not bool(check.get("ok", false)):
+		return check
+	var exe := str(check["exe"])
+	if not is_screensaver_file(exe):
+		return {"ok": false, "error": "This game is not a screensaver"}
+	var pid := OS.create_process("rundll32.exe", PackedStringArray(["desk.cpl,InstallScreenSaver", exe]))
+	if pid <= 0:
+		return {"ok": false, "error": "Windows could not open the screensaver install dialog"}
+	return {"ok": true, "pid": pid}
+
+
+# stop ends a running launch (for example a live wallpaper that keeps running after it is set).
+func stop(game_uid: String) -> Dictionary:
+	if not is_running(game_uid):
+		return {"ok": true, "status": "stopped"}
+	var pid := int(_procs[game_uid])
+	if pid > 0 and pid != OS.get_process_id() and OS.is_process_running(pid):
+		OS.kill(pid)
+	_procs.erase(game_uid)
 	changed.emit(game_uid)
-	return {"ok": true, "status": "running", "pid": pid}
+	return {"ok": true, "status": "stopped"}
 
 
 func install_file(game_uid: String, file_uid: String) -> Dictionary:
@@ -936,7 +1011,8 @@ func choose_launch_name(paths: PackedStringArray, hint: String, host_os: String)
 func _launch_candidate(name: String, host_os: String) -> bool:
 	var base := name.get_file()
 	if host_os == "windows":
-		return base.to_lower().ends_with(".exe")
+		var lower := base.to_lower()
+		return lower.ends_with(".exe") or lower.ends_with(".scr")
 	return base == "x86_64" or base.ends_with(".x86_64")
 
 

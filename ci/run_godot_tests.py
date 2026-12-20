@@ -50,6 +50,7 @@ SCRIPTS = [
     "res://tests/local_bearer.gd",
     "res://tests/single_instance_port.gd",
     "res://tests/user_flows.gd",
+    "res://tests/screensaver_wallpaper.gd",
 ]
 
 

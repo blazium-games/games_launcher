@@ -701,9 +701,9 @@ jobs:
             build_id=$(jq -er '.builds[0].build_id | select(type=="string" and length>0)' <<<"$upload")
             # No events are written. A fallback match would hide a broken upload.
             local response status
-            response=$(curl -sS --fail-with-body --max-time 30 -w '\n%{http_code}' \
+            response=$(curl -fsS --max-time 30 -w '\n%{http_code}' \
               -H "X-App-Id: 6cc5f730-34ed-4ba2-aaec-77a1197fdb25" -H "X-Build-Id: $VER" \
-              --json "$(jq -cn --arg os "$os" --arg arch "x86_64" --arg channel "stable" \
+              -H "Content-Type: application/json" --data-binary "$(jq -cn --arg os "$os" --arg arch "x86_64" --arg channel "stable" \
                 '{events:[], os:$os, arch:$arch, channel:$channel}')" \
               https://api.blazium.online/api/v1/public/events)
             status="${response##*$'\n'}"

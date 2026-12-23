@@ -13,7 +13,7 @@ const MAX_DOWNLOAD_BYTES := 32 * 1024 * 1024 * 1024
 const MAX_UNCOMPRESSED := 512 * 1024 * 1024
 const MAX_GAME_EXPANDED := 5 * 1024 * 1024 * 1024
 const MAX_ZIP_DIRECTORY := 32 * 1024 * 1024
-const DIRECT_HINT := "Use the direct download on the game page and unpack it manually."
+const DIRECT_HINT := "If the game page offers a direct download, use it and unpack the ZIP manually. Otherwise, ask the creator for a split build."
 var _archive_error := ""
 const MODS_DIR := "mods"
 
@@ -823,7 +823,7 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 			failed = true
 			break
 		DirAccess.make_dir_recursive_absolute(out.get_base_dir())
-		var bytes: PackedByteArray = reader.read_file(rel)
+		var bytes := PackedByteArray() if declared_size == 0 else reader.read_file(rel)
 		if bytes.size() != declared_size or uncompressed + bytes.size() > max_bytes:
 			failed = true
 			break
@@ -1391,8 +1391,12 @@ func zip_declared_sizes(path: String) -> Dictionary:
 		if uncompressed == 0xFFFFFFFF or compressed == 0xFFFFFFFF:
 			return {"ok": false}
 		var name := cd.slice(pos + 46, pos + 46 + name_len).get_string_from_utf8()
-		if not name.ends_with("/") and uncompressed == 0 and compressed > 0:
-			return {"ok": false}
+		if not name.ends_with("/") and uncompressed == 0:
+			# A valid empty deflate stream can occupy several bytes. Its CRC
+			# is zero. No data is ever expanded for an empty marker file.
+			var method := _u16(cd, pos + 10)
+			if _u32(cd, pos + 16) != 0 or not ((method == 0 and compressed == 0) or (method == 8 and compressed > 0)):
+				return {"ok": false}
 		entries.append({"name": name, "size": uncompressed})
 		pos = next
 	return {"ok": true, "entries": entries}

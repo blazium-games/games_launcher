@@ -64,3 +64,13 @@ sudo install -m 644 lab.cfg /etc/blazium-games/launcher/lab.cfg
   again. After a crash, the saved session stays on disk until the next start.
 - Store pictures stay in the image cache. They are public pictures.
 - A game's listing can still be opened by its link when the store is hidden. Only buying is refused there.
+
+## Check an archive before a class
+
+A standard game ZIP can contain up to 5 GiB of unpacked files. Each individual file must fit in 512 MiB.
+A mod overlay must fit in 512 MiB in total. ZIP64 is unsupported. These are Launcher extraction limits.
+The upload limit on the website is separate. Leave room for the downloaded archive, the extracted files
+and any previous version during installation.
+
+Package large games in smaller chunks before uploading. If a single file still exceeds 512 MiB, use a
+direct download only when the creator offers one and campus policy permits manual installation.

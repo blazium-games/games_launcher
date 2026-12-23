@@ -80,6 +80,7 @@ func _write(path: String, text: String) -> void:
 func _run() -> void:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(FIXTURES.path_join("chats")))
 	_reader()
+	await _shared_packages()
 	_decisions()
 	_kept_session()
 	_library_cache()
@@ -469,3 +470,89 @@ func _main_pages() -> void:
 	check(plain_friends.has("Chat") and plain_friends.has("Invite"), "with no policy friends have Chat and Invite")
 	shell.navigate.disconnect(Callable(plain, "_show"))
 	session._scripted = {}
+
+
+func _shared_packages() -> void:
+	var installs: Node = root.get_node("Installs")
+	var folder := ProjectSettings.globalize_path(FIXTURES).replace("\\", "/")
+	check(LabPolicy.valid_folder("D:/Managed/Games", "Windows"), "absolute drive path allowed")
+	check(LabPolicy.valid_folder("/var/cache/blazium", "Linux"), "absolute local directory allowed")
+	for invalid in ["", "/", "C:/", "res://games", "user://cache", "//share/games", "a/../game", "C:/Folder/../Games", "C:/bad:stream", "C:/folder/.. "]:
+		check(not LabPolicy.valid_folder(invalid, "Windows"), "refuse invalid Windows cache path: " + invalid)
+	var cfg := ConfigFile.new()
+	cfg.set_value("lab", "games_folder", folder)
+	var policy := LabPolicy.from_config(cfg)
+	check(policy.options.games_folder == folder, "administrator package path is read")
+	LabPolicy.use_for_tests(policy.options)
+	var body := "a local package, not executable"
+	var digest := body.sha256_text()
+	var package := folder.path_join(digest + ".pkg")
+	_write(package, body)
+	# Exercise the complete installation path, not just the staging helper.
+	var session: Node = root.get_node("Session")
+	var host := PolicyHost.new()
+	session.use_host_for_tests(host)
+	var owned := "11111111-2222-4333-8444-555555555555"
+	var other := "66666666-7777-4888-8999-000000000000"
+	var approval := {"success":true, "data":{"url":"https://example.invalid/lab.bin", "game_uid":owned, "checksum":digest, "filename":"lab.bin"}}
+	session._scripted = {
+		"get_library":{"success":true,"data":{"library":[{"game_uid":owned,"name":"Harbor"}]}},
+		"get_game_overview":{"success":true,"data":{"price_cents":999}},
+		"list_game_files":{"success":true,"data":{"files":[{"file_uid":"fresh", "downloadable":true, "build_id":"clean"}]}},
+		"get_download":approval,
+	}
+	session.invalidate_library()
+	host.signed_in = false
+	check(not installs._prepare(owned, "fresh").get("ok"), "a package never signs anyone in")
+	host.signed_in = true
+	check(not installs._prepare(other, "fresh").get("ok"), "a package never grants a license")
+	check(not installs._prepare(owned, "gone").get("ok"), "a package cannot restore a removed listing")
+	session._scripted["get_download"] = {"success":false, "error":{"message":"Still scanning"}}
+	check(not installs._prepare(owned, "fresh").get("ok"), "pending scan cannot use a local package")
+	session._scripted["get_download"] = approval
+	var installed: Dictionary = await installs.install_file(owned, "fresh")
+	check(bool(installed.get("ok")) and FileAccess.get_file_as_string(str(installed.get("path", ""))) == body, "signed-in account installs the authorized package without a network transfer")
+	installs.uninstall(owned)
+	session._scripted.clear()
+	session.invalidate_library()
+	session.use_host_for_tests(null)
+	host.free()
+	for game in ["lab-a", "lab-b"]:
+		var dest: String = installs.game_dir(game).path_join("example.bin")
+		DirAccess.make_dir_recursive_absolute(dest.get_base_dir())
+		var part := dest + ".part"
+		var prepared := {"game_uid":game, "dest":dest, "checksum":"sha256:" + digest}
+		var fetched: Dictionary = await installs._lab_package(prepared, part)
+		check(fetched.is_empty() and not FileAccess.file_exists(part), "no fresh authorization means no cache")
+		prepared["lab_eligible"] = true
+		prepared["overlay"] = true
+		fetched = await installs._lab_package(prepared, part)
+		check(fetched.is_empty(), "overlays use the normal download")
+		prepared.erase("overlay")
+		fetched = await installs._lab_package(prepared, part)
+		check(fetched.get("sha256") == digest and fetched.get("part") == part, "verified private staging copy")
+		var result: Dictionary = installs._store(prepared, fetched)
+		check(result.get("ok", false) and FileAccess.get_file_as_string(dest) == body, "install the verified local copy")
+		installs.uninstall(game)
+		check(FileAccess.get_file_as_string(package) == body, "a student's uninstall cannot remove the shared source")
+	var game := "lab-c"
+	var dest: String = installs.game_dir(game).path_join("example.bin")
+	DirAccess.make_dir_recursive_absolute(dest.get_base_dir())
+	var part := dest + ".part"
+	var prepared := {"game_uid":game, "dest":dest, "checksum":digest, "lab_eligible":true}
+	_write(package, "changed")
+	var bad: Dictionary = await installs._lab_package(prepared, part)
+	check(bad.is_empty() and not FileAccess.file_exists(part), "corrupt package never installs")
+	installs._free_override = 1
+	var space: Dictionary = await installs._lab_package(prepared, part)
+	check("Not enough" in str(space.get("error", "")), "free space check is preserved")
+	installs._free_override = -1
+	installs.cancel_download(game)
+	var cancelled: Dictionary = await installs._lab_package(prepared, part)
+	check(cancelled.get("cancelled", false) and not FileAccess.file_exists(part), "local staging can be cancelled")
+	installs._release_install(game)
+	DirAccess.remove_absolute(package)
+	bad = await installs._lab_package(prepared, part)
+	check(bad.is_empty(), "missing package uses the normal download")
+	installs.uninstall(game)
+	LabPolicy.reset_for_tests()

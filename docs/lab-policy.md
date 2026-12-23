@@ -15,7 +15,7 @@ when it starts, so restart the launcher after a change.
 
 ## What goes in it
 
-The file uses Godot's ConfigFile format. Each option is `true` or `false`, written without quotes. Missing
+The file uses Godot's ConfigFile format. Each switch is `true` or `false`, written without quotes. Missing
 options are off.
 
 ```ini
@@ -27,7 +27,7 @@ hide_wallet=true
 disable_chat=true
 ```
 
-The launcher ignores a value in quotes (`"true"`), a number (`1`), an unknown key or another section, and
+For switches the launcher ignores a value in quotes (`"true"`), a number (`1`), an unknown key or another section, and
 logs a warning. If it cannot parse the file at all, every option stays off and it logs a warning.
 
 | Option            | Effect |
@@ -58,12 +58,51 @@ sudo install -m 644 lab.cfg /etc/blazium-games/launcher/lab.cfg
 ## What it does not cover
 
 - Installed games and anything a game saves stay in the operating system user's folder. Everyone who uses
-  the same operating system account sees them. There is no shared game download cache.
+  the same operating system account sees them. Give each student a separate operating system account.
 - The engine host may keep the sign-in in the operating system's credential store while someone is signed
   in. The launcher ends that session when someone signs out, closes the window or starts the launcher
   again. After a crash, the saved session stays on disk until the next start.
 - Store pictures stay in the image cache. They are public pictures.
 - A game's listing can still be opened by its link when the store is hidden. Only buying is refused there.
+
+## Stage game packages
+
+See the [Intune and Configuration Manager pilot guide](campus/DEPLOYMENT.md) for the signed installer,
+detection script, operating system profiles and exit codes. The optional local package source requires
+a launcher **newer than 0.2.59**. With no setting, each user downloads games directly.
+
+1. Create a local directory outside the user profiles. Grant the administrator and deployment service write
+   access. Give students read and traverse access only, including every subdirectory. Check that a standard
+   account cannot replace the directory or anything in it. Avoid junctions, mounts and symbolic links.
+2. Stage **only packages everyone with access to this directory may read**. The originals are visible to
+   those users, including outside the launcher. Never stage private, paid or restricted content unless the
+   licence and access controls authorize every reader. Do not include a signed URL or an account file.
+3. Download the original clean build once through an authorized account. Compare its SHA-256 with the
+   checksum for that file on Blazium Games. Keep the bytes unchanged. Store the file under its 64 lowercase
+   hex digits followed by `.pkg`. For example, after the comparison in PowerShell, run the following with
+   an administrator-managed destination.
+
+   ```powershell
+   $package = 'C:\Lab\Source\Game.zip'
+   $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
+   Copy-Item -LiteralPath $package -Destination "D:\Lab\Packages\$hash.pkg"
+   ```
+
+4. Add `games_folder="D:/Lab/Packages"` under `[lab]`. On Linux use a local absolute path such as
+   `games_folder="/var/cache/blazium/packages"`. Restart the launcher. Profile should show the package
+   folder notice. Confirm the effective permissions with a standard test account.
+
+Each installation still requires an internet connection. The launcher checks the account, listing and
+current download authorization, including the service's scan decision. A local match saves the game
+transfer. The launcher copies and verifies the package before installing in the user's own library.
+A missing or mismatched package uses the ordinary download. A rejected download cannot use a local
+package. Mods use the normal download path. A local hit still uses an authorization request and counts
+toward the service's request limits.
+
+Pilot with two accounts. Verify both can install a permitted game, that sign-out clears the previous
+session, and that removing the personal installation leaves the original package unchanged. Use a
+separate test package to check that a corrupt source is ignored. Allow room for a personal working
+copy, unpacked files and save data even if the machine already holds the package.
 
 ## Check an archive before a class
 

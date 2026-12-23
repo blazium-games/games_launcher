@@ -63,6 +63,14 @@ func _download(url: String, part: String, game_uid: String, _paint: bool) -> Dic
 			client.close()
 			return _download_fail(part, stop)
 		await get_tree().process_frame
+	# A filter may return an HTML page instead of a game. Reject HTTP errors
+	# before writing a body or displaying the response to the user.
+	var response := client.get_response_code() if client.has_response() else 0
+	if response < 200 or response >= 300:
+		file.close()
+		client.close()
+		_discard_part(part)
+		return {"code": response, "error": http_failure_text(response)}
 	var total := _content_length(client.get_response_headers())
 	if total > MAX_DOWNLOAD_BYTES:
 		file.close()
@@ -96,6 +104,10 @@ func _download(url: String, part: String, game_uid: String, _paint: bool) -> Dic
 		size = int(taken.get("size", size))
 		progress.emit(game_uid, size, total)
 		await get_tree().process_frame
+	if total > 0 and size != total:
+		file.close()
+		client.close()
+		return _download_fail(part, "The download stopped early. Check your connection and try again.")
 	return _finish_download(client, file, hasher, part, size)
 
 
@@ -288,8 +300,11 @@ func _install_painted(game_uid: String, file_uid: String) -> Dictionary:
 		fetched = await _download(str(prepared.get("url", "")), part, game_uid, true)
 		if bool(fetched.get("cancelled", false)) or not retry_after(fetched, attempt):
 			break
-		DirAccess.remove_absolute(part)
+		_discard_part(part)
 		await get_tree().create_timer(float(retry_wait_ms(attempt)) / 1000.0).timeout
+		if _cancelled(game_uid):
+			fetched = {"code": 0, "error": "Install cancelled", "cancelled": true}
+			break
 	var stored := _store(prepared, fetched)
 	_release_install(game_uid)
 	return stored
@@ -366,15 +381,20 @@ func _prepare(game_uid: String, file_uid: String) -> Dictionary:
 	if not Session.may_play(game_uid):
 		return {"ok": false, "error": "You do not own this game"}
 	var listing := Session.files(game_uid)
+	var issue := listing_failure_text(listing)
+	if issue != "":
+		return {"ok": false, "error": issue}
 	if not file_in_listing(listing, file_uid):
 		return {"ok": false, "error": "That file is not part of this game"}
 	var link := Session.download(file_uid)
+	if not Session.ok(link):
+		return {"ok": false, "error": download_access_text(link)}
 	var linked_game := str(link.get("game_uid", ""))
 	if linked_game != "" and linked_game != game_uid:
 		return {"ok": false, "error": "That file is not part of this game"}
 	var url := str(link.get("url", ""))
 	if url.is_empty():
-		return {"ok": false, "error": Session.error_text(link) if link.has("error") else "No download url"}
+		return {"ok": false, "error": download_access_text(link)}
 	if not bool(parse_download_url(url).get("ok", false)):
 		return {"ok": false, "error": "Download URL must be https"}
 	var filename := install_basename(str(link.get("filename", file_uid)))
@@ -576,7 +596,12 @@ func browser_url(game_uid: String) -> String:
 
 
 func pick_file(game_uid: String, channel: String) -> String:
-	var body := Session.files(game_uid)
+	return pick_listed_file(Session.files(game_uid), channel)
+
+
+func pick_listed_file(body: Dictionary, channel: String) -> String:
+	if listing_failure_text(body) != "":
+		return ""
 	var chosen := resolve_channel(channel, str(body.get("channel", "")))
 	if chosen.is_empty():
 		return ""
@@ -1006,9 +1031,9 @@ func retry_after(fetched: Dictionary, attempt: int) -> bool:
 	if bool(fetched.get("cancelled", false)):
 		return false
 	var code := int(fetched.get("code", 0))
-	if code >= 200 and code < 300:
-		return false
-	return attempt < 2
+	# A new authorization, a proxy change or the end of a rate limit needs
+	# user action or time. Do not hammer the same signed URL.
+	return attempt < 2 and (code == 0 or code == 408 or (code >= 500 and code < 600))
 
 
 func install_in_progress(game_uid: String = "") -> bool:
@@ -1041,23 +1066,62 @@ func uninstall_prompt(name: String, running: bool) -> String:
 	return text
 
 
+func listing_failure_text(listing: Dictionary) -> String:
+	if Session.ok(listing) and listing.get("files") is Array:
+		return ""
+	return _request_advice(listing, "Could not load the list of game files. Check your connection and try again. If this continues, ask IT to check access to Blazium Games.")
+
+
+func download_access_text(link: Dictionary) -> String:
+	return _request_advice(link, "Could not get a download link. Check your connection and your library, then try again.")
+
+
+# The host can include temporary links or raw transport errors. Use the
+# response to choose guidance without putting those details on screen.
+func _request_advice(result: Dictionary, fallback: String) -> String:
+	var status := str(result.get("http_status", result.get("status", "")))
+	if status.is_valid_int() and status.to_int() >= 400 and status.to_int() <= 599:
+		return http_failure_text(status.to_int())
+	var problem := Session.error_text(result).to_lower()
+	if problem.contains("proxy"):
+		return "A proxy interrupted the download request. Ask IT to check proxy access for Blazium Games."
+	if problem.contains("certificate") or problem.contains("tls"):
+		return "Could not verify the secure connection. Check the computer clock and ask IT to check the certificate."
+	if problem.contains("timed out") or problem.contains("timeout"):
+		return http_failure_text(408)
+	if problem.contains("still scanning") or problem.contains("scan pending"):
+		return "The file is still being checked. Wait for the scan to finish and try again."
+	return fallback
+
+
 func http_failure_text(code: int) -> String:
-	if code == 0:
-		return "The network is unreachable"
-	if code == 401:
-		return "Sign in again"
-	if code == 403:
-		return "You no longer own this game"
-	if code == 404 or code == 410:
-		return "This build was removed"
-	return "Download failed (%s)" % code
+	match code:
+		0:
+			return "Could not reach the download server. Check your connection and try again. On a managed network, ask IT to check the proxy and firewall."
+		401:
+			return "Sign in again"
+		403:
+			return "Download denied (403). Try again for a fresh link. If it still fails, check your library and ask IT to check download access."
+		404, 410:
+			return "This build could not be found. It may have been removed. Return to the library and check for an update."
+		407:
+			return "The network proxy requires authentication (407). Ask IT to configure proxy access for Blazium Games."
+		408, 504:
+			return "The download timed out. Check your connection and try again. If it keeps timing out, ask IT to check network access."
+		429:
+			return "Too many downloads (429). Wait a few minutes before trying again on this network."
+		451:
+			return "This file is unavailable on this network (451). Contact your network administrator."
+	if code >= 500 and code < 600:
+		return "The download service is unavailable (%s). Wait a few minutes and try again." % code
+	return "Could not download this file (%s). Return to your library and try again." % code
 
 
 func _stop_reason(game_uid: String, started: int, last: int, now: int, gave_up: bool) -> String:
 	if _cancelled(game_uid):
 		return "Install cancelled"
 	if gave_up or download_stalled(started, last, now, STALL_MS, OVERALL_MS):
-		return "Download timed out"
+		return http_failure_text(408)
 	return ""
 
 

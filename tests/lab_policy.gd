@@ -8,6 +8,24 @@ const FIXTURES := "user://lab_policy_test"
 var _failed := false
 
 
+class QueuedDownload:
+	extends "res://scripts/installs.gd"
+	var replies: Array = []
+	var attempts := 0
+	var had_stale_file := false
+	var partial := ""
+
+	func _download(_url: String, part: String, _game_uid: String, _paint: bool) -> Dictionary:
+		attempts += 1
+		partial = part
+		had_stale_file = had_stale_file or FileAccess.file_exists(part)
+		var file := FileAccess.open(part, FileAccess.WRITE)
+		file.store_string("incomplete fixture")
+		file.close()
+		var code := int(replies.pop_front()) if not replies.is_empty() else 503
+		return {"code":code, "part":part, "error":http_failure_text(code)}
+
+
 class PolicyHost:
 	extends Object
 
@@ -507,9 +525,41 @@ func _shared_packages() -> void:
 	host.signed_in = true
 	check(not installs._prepare(other, "fresh").get("ok"), "a package never grants a license")
 	check(not installs._prepare(owned, "gone").get("ok"), "a package cannot restore a removed listing")
+	var original_listing = session._scripted["list_game_files"]
+	session._scripted["list_game_files"] = {"success":false, "error":{"message":"proxy https://example.invalid/?private"}}
+	var issue := str(installs._prepare(owned, "fresh").get("error", ""))
+	check(issue.contains("proxy") and not issue.contains("private"), "failed listing explains the network problem without the private URL")
+	check(installs.listing_failure_text({"files":[]}) == "", "successful empty listing stays distinct")
+	check(installs.listing_failure_text({}).contains("connection"), "missing response is not an empty game")
+	check(installs.listing_failure_text({"files":null}).contains("connection"), "malformed response cannot supply a game")
+	session._scripted["list_game_files"] = original_listing
+	session._scripted["get_download"] = {"success":false, "error":{"message":"tls error https://example.invalid/?private"}}
+	issue = str(installs._prepare(owned, "fresh").get("error", ""))
+	check(issue.contains("certificate") and not issue.contains("private"), "failed authorization cannot expose its URL or open a staged copy")
 	session._scripted["get_download"] = {"success":false, "error":{"message":"Still scanning"}}
-	check(not installs._prepare(owned, "fresh").get("ok"), "pending scan cannot use a local package")
+	check(str(installs._prepare(owned, "fresh").get("error", "")).contains("scan to finish"), "pending scan cannot use a local package")
 	session._scripted["get_download"] = approval
+	# Run the real install loop with deterministic transport failures and no staged file.
+	LabPolicy.use_for_tests({"shared_computer":true})
+	var transfer := QueuedDownload.new()
+	root.add_child(transfer)
+	transfer.replies = [408, 503, 403]
+	var failed: Dictionary = await transfer.install_file(owned, "fresh")
+	check(transfer.attempts == 3 and str(failed.get("error", "")).contains("403"), "retry two transient failures and show the final status")
+	check(not transfer.had_stale_file and not FileAccess.file_exists(transfer.partial), "clean up partial files between retries and on failure")
+	check(not transfer.install_in_progress(), "release the install slot after failure")
+	transfer.replies = [407]
+	failed = await transfer.install_file(owned, "fresh")
+	check(transfer.attempts == 4 and str(failed.get("error", "")).contains("proxy"), "do not replay a blocked proxy request")
+	transfer.replies = [503, 503, 503, 503]
+	failed = await transfer.install_file(owned, "fresh")
+	check(transfer.attempts == 7 and transfer.replies.size() == 1, "at most three attempts during an outage")
+	create_timer(0.05).timeout.connect(transfer.cancel_download.bind(owned))
+	failed = await transfer.install_file(owned, "fresh")
+	check(transfer.attempts == 8 and bool(failed.get("cancelled", false)), "cancelling during the backoff stops the next attempt")
+	check(not transfer.install_in_progress() and not FileAccess.file_exists(transfer.partial), "cancel clears the claim and partial file")
+	transfer.free()
+	LabPolicy.use_for_tests(policy.options)
 	var installed: Dictionary = await installs.install_file(owned, "fresh")
 	check(bool(installed.get("ok")) and FileAccess.get_file_as_string(str(installed.get("path", ""))) == body, "signed-in account installs the authorized package without a network transfer")
 	installs.uninstall(owned)

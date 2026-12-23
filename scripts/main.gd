@@ -1072,9 +1072,13 @@ func _install(uid: String, channel: String) -> void:
 	if Session.ui_preview_active():
 		_note("Downloading %s / %s" % [_bytes(4 * 1024 * 1024), _bytes(80 * 1024 * 1024)])
 		return
-	var file_uid := Installs.pick_file(uid, channel)
+	var listing := Session.files(uid)
+	var issue := Installs.listing_failure_text(listing)
+	if issue != "":
+		_install_failure({"error": issue}, uid, channel)
+		return
+	var file_uid := Installs.pick_listed_file(listing, channel)
 	if file_uid.is_empty():
-		var listing := Session.files(uid)
 		if Installs.browser_instead(listing.get("files", []), Installs.os_name()):
 			_note("This game plays in your browser. It is not downloaded.")
 			_action("Play in your browser", func () -> void:
@@ -1114,14 +1118,13 @@ func _install(uid: String, channel: String) -> void:
 
 func _install_failure(result: Dictionary, uid: String, channel: String) -> void:
 	_note(_err(result))
-	if str(result.get("error", "")).contains(Installs.DIRECT_HINT):
-		_action("Back to library", func () -> void:
-			Shell.show_page("library")
-		)
-	else:
+	if not str(result.get("error", "")).contains(Installs.DIRECT_HINT):
 		_action("Try again", func () -> void:
 			Shell.install_game(uid, channel)
 		)
+	_action("Back to library", func () -> void:
+		Shell.show_page("library")
+	)
 
 
 func _install_prompt(uid: String, channel: String) -> void:
@@ -1797,10 +1800,13 @@ func _owned_row(row: Dictionary) -> void:
 	var row_box := HBoxContainer.new()
 	row_box.add_theme_constant_override("separation", 14)
 	var thumb := Brand.cover(name, 92, false, StoreInfo.thumb_url(row))
-	if StoreInfo.thumb_url(row) == "":
+	if StoreInfo.thumb_url(row) == "" and not Session.ui_preview_active():
+		# Navigating back or retrying can dispose of the card before the reply.
+		var target: WeakRef = weakref(thumb)
 		Images.details(uid, func (doc: Dictionary) -> void:
-			if is_instance_valid(thumb):
-				Brand.apply_cover_image(thumb, StoreInfo.thumb_url(doc))
+			var cover_node := target.get_ref() as Control
+			if cover_node != null:
+				Brand.apply_cover_image(cover_node, StoreInfo.thumb_url(doc))
 		)
 	thumb.custom_minimum_size = Vector2(164, 92)
 	thumb.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN

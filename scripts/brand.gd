@@ -178,10 +178,12 @@ static func apply_cover_image(root: Control, image_url: String) -> void:
 	var images: Node = (loop as SceneTree).root.get_node_or_null("Images")
 	if images == null:
 		return
+	var target: WeakRef = weakref(root)
 	images.fetch(image_url, func (texture: Texture2D) -> void:
-		if texture == null or not is_instance_valid(root) or root.get_node_or_null("CoverImage") != null:
+		var cover_node := target.get_ref() as Control
+		if texture == null or cover_node == null or cover_node.get_node_or_null("CoverImage") != null:
 			return
-		show_cover_image(root, texture)
+		show_cover_image(cover_node, texture)
 	)
 
 

@@ -284,19 +284,26 @@ func price_is_free(body: Dictionary) -> bool:
 	if not ok(body):
 		return false
 	var price: Variant = _find_price(body)
-	return price != null and int(price) == 0
+	return _zero_price(price)
+
+
+func _zero_price(price: Variant) -> bool:
+	if price is int or price is float:
+		return price == 0
+	return price is String and price == "0"
 
 
 func _find_price(node: Variant) -> Variant:
 	if not (node is Dictionary):
 		return null
-	if node.has("price_cents") and node["price_cents"] != null:
-		return node["price_cents"]
+	# The outer response and the asset may be from different revisions. A stale
+	# zero must not override a paid listing, in either order.
+	var price: Variant = node.get("price_cents")
 	for nest in ["asset", "game", "overview", "data"]:
 		var inner: Variant = _find_price(node.get(nest))
-		if inner != null:
-			return inner
-	return null
+		if inner != null and (price == null or not _zero_price(inner)):
+			price = inner
+	return price
 
 
 ## A free game needs no library entry to install or play; the service lets any signed-in player
@@ -310,6 +317,18 @@ func may_play(game_uid: String) -> bool:
 		_free_games[game_uid] = true
 		return true
 	return false
+
+
+## Take one fresh snapshot before drawing a play or install action. A past
+## free result in the install cache is not a current offer.
+func play_options(game_uid: String) -> Dictionary:
+	if owns(game_uid):
+		return {"play": true, "buy": false}
+	var body := overview(game_uid)
+	var free := price_is_free(body)
+	if free:
+		_free_games[game_uid] = true
+	return {"play": free, "buy": not free and can_show_purchase(body), "overview": body}
 
 
 func invalidate_library() -> void:
@@ -369,7 +388,10 @@ func wallet() -> Dictionary:
 	return payload(call_host("get_wallet"))
 
 
-func quote(game_uid: String, kind: String, amount_cents: int) -> Dictionary:
+func quote(game_uid: String, kind: String, amount_cents: int, current: Dictionary = {}) -> Dictionary:
+	var problem := payment_error(overview(game_uid) if current.is_empty() else current)
+	if not problem.is_empty():
+		return {"error": problem}
 	if ui_preview and _preview != null:
 		var cents := amount_cents if amount_cents > 0 else int(_preview.price(game_uid))
 		return {"price_cents": cents, "total_cents": cents}
@@ -377,6 +399,10 @@ func quote(game_uid: String, kind: String, amount_cents: int) -> Dictionary:
 
 
 func purchase(game_uid: String, kind: String, amount_cents: int, confirm_total: int, idem: String) -> Dictionary:
+	# The project may have changed since the player opened checkout.
+	var problem := payment_error(overview(game_uid))
+	if not problem.is_empty():
+		return {"error": problem}
 	var result := payload(call_host("purchase_game", [game_uid, kind, amount_cents, confirm_total, idem]))
 	invalidate_library()
 	return result
@@ -534,7 +560,10 @@ func _find_text(node: Variant, keys: Array) -> Variant:
 func overview(game_uid: String) -> Dictionary:
 	if ui_preview and _preview != null:
 		return _preview.overview(game_uid)
-	return payload(call_host("get_game_overview", [owner_segment(game_uid), game_uid]))
+	var body := payload(call_host("get_game_overview", [owner_segment(game_uid), game_uid]))
+	if not price_is_free(body):
+		_free_games.erase(game_uid)
+	return body
 
 
 func changelog(game_uid: String) -> Dictionary:
@@ -625,8 +654,27 @@ func card_top_up_cents(total_cents: int, balance_cents: int, cap_cents: int = TO
 	return need
 
 
+## The service supplies this capability. Never infer it from the account,
+## owner or price. A stale enabled wrapper cannot undo a nested restriction.
+func payments_disabled(body: Dictionary) -> bool:
+	if body.get("payments_disabled", false):
+		return true
+	for nest in ["asset", "game", "overview", "data"]:
+		if body.get(nest) is Dictionary and payments_disabled(body[nest]):
+			return true
+	return false
+
+
 func can_show_purchase(overview: Dictionary) -> bool:
-	return ok(overview)
+	return payment_error(overview).is_empty()
+
+
+func payment_error(body: Dictionary) -> String:
+	if not ok(body):
+		return "Could not load this game."
+	if payments_disabled(body):
+		return "Payments are unavailable for this game."
+	return ""
 
 
 func purchase_confirm_text(total_cents: int, detail: String) -> String:

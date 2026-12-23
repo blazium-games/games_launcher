@@ -1,0 +1,471 @@
+extends SceneTree
+## Managed shared-computer policy. Offline: fixture files live under user://lab_policy_test (a temporary
+## folder when run through ci/run_godot_tests.py), the host is a stub, and the real policy path is never read.
+
+const LabPolicy := preload("res://scripts/lab_policy.gd")
+const FIXTURES := "user://lab_policy_test"
+
+var _failed := false
+
+
+class PolicyHost:
+	extends Object
+
+	var signed_in := true
+	var kept := false
+	var restores := 0
+	var logouts := 0
+
+	func is_authenticated() -> bool:
+		return signed_in
+
+	func restore_session() -> bool:
+		restores += 1
+		if kept:
+			signed_in = true
+		return kept
+
+	func logout() -> void:
+		logouts += 1
+		kept = false
+		signed_in = false
+
+
+func _init() -> void:
+	call_deferred("_run")
+
+
+func check(cond: bool, message: String) -> void:
+	if not cond:
+		_failed = true
+		push_error(message)
+
+
+func _visible_buttons(node: Node, out: Array) -> void:
+	if node is CanvasItem and not (node as CanvasItem).visible:
+		return
+	if node is Button:
+		out.append((node as Button).text)
+	for child in node.get_children():
+		_visible_buttons(child, out)
+
+
+func _visible_labels(node: Node, out: Array) -> void:
+	if node is CanvasItem and not (node as CanvasItem).visible:
+		return
+	if node is Label:
+		out.append((node as Label).text)
+	for child in node.get_children():
+		_visible_labels(child, out)
+
+
+func _buttons(node: Node) -> Array:
+	var out: Array = []
+	_visible_buttons(node, out)
+	return out
+
+
+func _labels(node: Node) -> String:
+	var out: Array = []
+	_visible_labels(node, out)
+	return JSON.stringify(out)
+
+
+func _write(path: String, text: String) -> void:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string(text)
+	file.close()
+
+
+func _run() -> void:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(FIXTURES.path_join("chats")))
+	_reader()
+	_decisions()
+	_kept_session()
+	_library_cache()
+	_chat_store()
+	_uri_sign_in()
+	_chat_off()
+	_store_and_wallet_off()
+	await _updates_off()
+	await _main_pages()
+	LabPolicy.reset_for_tests()
+	for leftover in ["all_on.cfg", "mixed.cfg", "broken.cfg", "no_section.cfg", "library_cache.json", "chats/chat_0123456789abcdef.json", "chats/notes.json"]:
+		var path := FIXTURES.path_join(leftover)
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	if _failed:
+		quit(1)
+		return
+	print("lab_policy ok")
+	quit(0)
+
+
+## The pure reader: fixed paths, no file, typed booleans, and files an administrator got wrong.
+func _reader() -> void:
+	check(LabPolicy.policy_path("Windows") == "C:/ProgramData/Blazium Games/Launcher/lab.cfg", "the Windows policy path is fixed")
+	check(LabPolicy.policy_path("Linux") == "/etc/blazium-games/launcher/lab.cfg", "the Linux policy path is fixed")
+	check(LabPolicy.policy_path("macOS") == "", "no policy path where the launcher reads none")
+
+	var missing: Dictionary = LabPolicy.read_file(FIXTURES.path_join("does_not_exist.cfg"))
+	check(not bool(missing["found"]), "no file is not found")
+	check(missing["options"] == LabPolicy.defaults(), "no file means every option is off")
+	check((missing["problems"] as Array).is_empty(), "no file is not a problem")
+	check(LabPolicy.read_file("")["options"] == LabPolicy.defaults(), "an empty path reads as no policy")
+
+	var all_on := FIXTURES.path_join("all_on.cfg")
+	_write(all_on, "[lab]\nshared_computer=true\ndisable_updates=true\nhide_store=true\nhide_wallet=true\ndisable_chat=true\n")
+	var read_all: Dictionary = LabPolicy.read_file(all_on)
+	check(bool(read_all["found"]), "a written policy is found")
+	for key in LabPolicy.KEYS:
+		check(bool(read_all["options"][key]), "%s=true turns the option on" % key)
+	check((read_all["problems"] as Array).is_empty(), "a clean policy has no problems")
+
+	var mixed := FIXTURES.path_join("mixed.cfg")
+	_write(mixed, "[lab]\nshared_computer=true\nhide_store=\"true\"\ndisable_chat=1\nhide_wallet=false\nhide_shop=true\n[other]\nx=true\n")
+	var read_mixed: Dictionary = LabPolicy.read_file(mixed)
+	check(bool(read_mixed["options"]["shared_computer"]), "a real boolean is read")
+	check(not bool(read_mixed["options"]["hide_store"]), "a quoted \"true\" is not a boolean and stays off")
+	check(not bool(read_mixed["options"]["disable_chat"]), "1 is not a boolean and stays off")
+	check(not bool(read_mixed["options"]["hide_wallet"]), "false is off")
+	check(not bool(read_mixed["options"]["disable_updates"]), "a missing key is off")
+	check(not read_mixed["options"].has("hide_shop"), "an unknown key is not an option")
+	check((read_mixed["problems"] as Array).size() == 4, "the quoted value, the number, the unknown key and the extra section are named")
+
+	var broken := FIXTURES.path_join("broken.cfg")
+	_write(broken, "[lab\nshared_computer=true\n")
+	var read_broken: Dictionary = LabPolicy.read_file(broken)
+	check(bool(read_broken["found"]) and read_broken["options"] == LabPolicy.defaults(), "an unreadable file turns nothing on")
+	check(not (read_broken["problems"] as Array).is_empty(), "an unreadable file is named as a problem")
+
+	var no_section := FIXTURES.path_join("no_section.cfg")
+	_write(no_section, "[launcher]\nshared_computer=true\n")
+	var read_none: Dictionary = LabPolicy.read_file(no_section)
+	check(read_none["options"] == LabPolicy.defaults(), "options outside [lab] are not read")
+
+
+## What each option opens and closes, from options alone.
+func _decisions() -> void:
+	var off := LabPolicy.defaults()
+	check(LabPolicy.nav_items(off).size() == 5, "default navigation keeps every entry")
+	check(LabPolicy.home_page(off) == "home", "default Home is the store front")
+	check(LabPolicy.may_buy(off), "default allows buying")
+	for page in ["home", "library", "wallet", "search", "checkout", "redeem", "topup", "profile"]:
+		check(LabPolicy.page_block(off, page) == "", "default opens %s" % page)
+	for host in ["search", "buy", "redeem", "wallet", "chat_friend", "chat_game", "library", "install"]:
+		check(LabPolicy.route_block(off, host) == "", "default opens %s links" % host)
+	for tool_name in ["search", "quote", "purchase", "redeem", "top_up_link", "open_chat", "send_message", "invite", "join_channel", "library"]:
+		check(LabPolicy.tool_block(off, tool_name) == "", "default allows %s" % tool_name)
+
+	var store := {"hide_store": true}
+	check(LabPolicy.home_page(store) == "library", "hidden store sends Home to the library")
+	check(not JSON.stringify(LabPolicy.nav_items(store)).contains("\"home\""), "hidden store removes Home from the navigation")
+	check(LabPolicy.page_block(store, "search") == LabPolicy.STORE_OFF and LabPolicy.page_block(store, "redeem") == LabPolicy.STORE_OFF, "hidden store closes search and redeem")
+	check(LabPolicy.page_block(store, "library") == "" and LabPolicy.page_block(store, "wallet") == "", "hidden store leaves library and wallet")
+	check(LabPolicy.tool_block(store, "quote") == LabPolicy.STORE_OFF and LabPolicy.tool_block(store, "top_up_link") == "", "hidden store refuses store tools only")
+	check(not LabPolicy.may_buy(store), "hidden store stops buying")
+
+	var wallet := {"hide_wallet": true}
+	check(not JSON.stringify(LabPolicy.nav_items(wallet)).contains("\"wallet\""), "hidden wallet removes Wallet from the navigation")
+	check(LabPolicy.page_block(wallet, "topup") == LabPolicy.WALLET_OFF and LabPolicy.page_block(wallet, "checkout") == LabPolicy.WALLET_OFF, "hidden wallet closes top-ups and checkout")
+	check(LabPolicy.route_block(wallet, "buy") == LabPolicy.WALLET_OFF and LabPolicy.route_block(wallet, "search") == "", "hidden wallet closes buy links, not search")
+	check(LabPolicy.tool_block(wallet, "purchase") == LabPolicy.WALLET_OFF and LabPolicy.tool_block(wallet, "quote") == "", "hidden wallet refuses spending, not quotes")
+	check(not LabPolicy.may_buy(wallet), "hidden wallet stops buying")
+
+	var chat := {"disable_chat": true}
+	check(LabPolicy.route_block(chat, "chat_game") == LabPolicy.CHAT_OFF, "chat off closes chat links")
+	for tool_name in LabPolicy.CHAT_TOOLS:
+		check(LabPolicy.tool_block(chat, tool_name) == LabPolicy.CHAT_OFF, "chat off refuses %s" % tool_name)
+	check(LabPolicy.tool_block(chat, "friends") == "", "chat off leaves the friends list")
+
+	LabPolicy.use_for_tests({"hide_store": true, "not_an_option": true})
+	check(LabPolicy.store_hidden() and not LabPolicy.shared_computer(), "the test seam sets only known options")
+	check(not LabPolicy.active().has("not_an_option"), "the test seam drops unknown options")
+	check(LabPolicy.summary(LabPolicy.active()).size() == LabPolicy.KEYS.size(), "the summary names every option and nothing else")
+
+
+## A session kept by an earlier run: restored normally, ended on a shared computer.
+func _kept_session() -> void:
+	var session: Node = root.get_node("Session")
+	var normal := PolicyHost.new()
+	normal.signed_in = false
+	normal.kept = true
+	check(session.resume_kept_session(normal, false) == "restored", "normally a kept session signs the person back in")
+	check(normal.logouts == 0 and normal.signed_in, "normally the kept session is not ended")
+
+	var shared := PolicyHost.new()
+	shared.signed_in = false
+	shared.kept = true
+	check(session.resume_kept_session(shared, true) == "ended", "a shared computer ends a kept session")
+	check(shared.logouts == 1 and not shared.signed_in and not shared.kept, "the kept session is logged out and deleted")
+	check(session.profile.is_empty(), "no profile is left from the ended session")
+
+	var empty := PolicyHost.new()
+	empty.signed_in = false
+	check(session.resume_kept_session(empty, true) == "none" and empty.logouts == 0, "nothing kept means nothing to end")
+	check(session.resume_kept_session(null, true) == "none", "no host means no kept session")
+	normal.free()
+	shared.free()
+	empty.free()
+
+
+## The library is never written to disk on a shared computer, and signing out leaves nothing behind.
+func _library_cache() -> void:
+	var session: Node = root.get_node("Session")
+	var host := PolicyHost.new()
+	session.use_host_for_tests(host)
+	var cache := FIXTURES.path_join("library_cache.json")
+	session.use_library_cache_for_tests(cache)
+	var uid := "11111111-2222-4333-8444-555555555555"
+	var body := {"library": [{"game_uid": uid, "name": "Harbor"}]}
+	session._scripted = {"get_library": {"success": true, "data": body}}
+
+	LabPolicy.use_for_tests({"shared_computer": true})
+	session.forget_library_cache()
+	session.invalidate_library()
+	session.library()
+	check(not FileAccess.file_exists(cache), "a shared computer does not save the library")
+
+	session.write_library_cache(body, int(Time.get_unix_time_from_system()))
+	session._scripted = {"get_library": {"success": false, "error": "offline"}}
+	session.invalidate_library()
+	session._library = {}
+	session.library()
+	check(session.owned_games().is_empty(), "a shared computer never shows a saved library while offline")
+
+	LabPolicy.use_for_tests({})
+	session.invalidate_library()
+	session.library()
+	check(session.owned_games().size() == 1, "with no policy the saved library still shows while offline")
+
+	LabPolicy.use_for_tests({"shared_computer": true})
+	session.pending_uri = "blazium://library"
+	session.sign_out()
+	check(host.logouts == 1, "signing out ends the session in the host")
+	check(not FileAccess.file_exists(cache), "signing out on a shared computer deletes the saved library")
+	check(session._library.is_empty() and session.pending_uri == "", "signing out on a shared computer forgets the library and any held link")
+	host.signed_in = true
+	session._scripted = {}
+
+
+## Chat lives in memory only on a shared computer, and old chat files are removed.
+func _chat_store() -> void:
+	var store: Node = root.get_node("ChatStore")
+	LabPolicy.use_for_tests({"shared_computer": true})
+	store.clear()
+	store.set_account("lab_policy_chat")
+	var friend: String = store.key_friend("ada")
+	store.open(friend, "ada", false)
+	store.add_line(friend, "ada", "hello", 100)
+	store.flush()
+	check(not FileAccess.file_exists(store.file_for("lab_policy_chat")), "a shared computer does not save chat")
+	store.set_account("lab_policy_other")
+	store.set_account("lab_policy_chat")
+	check(store.order.is_empty(), "a shared computer does not bring chat back for the same account")
+
+	var dir := FIXTURES.path_join("chats")
+	_write(dir.path_join("chat_0123456789abcdef.json"), "{}")
+	_write(dir.path_join("notes.json"), "{}")
+	check(store.forget_saved_chats(dir) == 1, "one saved chat file is removed")
+	check(not FileAccess.file_exists(dir.path_join("chat_0123456789abcdef.json")), "the saved chat file is gone")
+	check(FileAccess.file_exists(dir.path_join("notes.json")), "files that are not chat stay")
+	store.clear()
+
+
+## A blazium:// link still signs in on a shared computer and opens after sign-in.
+func _uri_sign_in() -> void:
+	var session: Node = root.get_node("Session")
+	var router: Node = root.get_node("UriRouter")
+	var shell: Node = root.get_node("Shell")
+	var host := PolicyHost.new()
+	host.signed_in = false
+	session.use_host_for_tests(host)
+	LabPolicy.use_for_tests({"shared_computer": true})
+	var uid := "11111111-2222-4333-8444-555555555555"
+	session.pending_uri = ""
+	router.open_uri("blazium://install/%s?channel=beta" % uid)
+	check(session.pending_uri == "blazium://install/%s?channel=beta" % uid, "a signed-out link is held for sign-in on a shared computer")
+	check(shell.pending_page == "login", "a signed-out link shows sign-in on a shared computer")
+	host.signed_in = true
+	session._scripted = {"get_profile": {"success": true, "data": {"username": "labuser", "uid": "u-lab"}}}
+	session._on_login_state(4, "")
+	check(session.pending_uri == "" and shell.pending_page == "install_prompt", "the held link opens once the person signs in")
+	session._scripted = {}
+
+
+func _chat_off() -> void:
+	var irc: Node = root.get_node("IrcClient")
+	var store: Node = root.get_node("ChatStore")
+	var shell: Node = root.get_node("Shell")
+	var router: Node = root.get_node("UriRouter")
+	var mcp: Node = root.get_node("PlayerMcp")
+	var uid := "11111111-2222-4333-8444-555555555555"
+	irc.sign_out()
+	store.clear()
+	LabPolicy.use_for_tests({"disable_chat": true})
+	irc.login_refused = false
+	irc.begin_session()
+	check(not irc.is_busy(), "chat off opens no connection")
+	irc.join_game(uid)
+	check(store.wanted_games().is_empty() and irc._pending_joins.is_empty(), "chat off joins no game chat")
+	var sent: Dictionary = irc.send_message("puck", "hi")
+	check(not bool(sent["ok"]) and str(sent["error"]) == LabPolicy.CHAT_OFF, "chat off sends nothing and says why")
+	check(store.order.is_empty(), "chat off opens no conversation")
+	shell.open_chat()
+	shell.open_chat_game(uid)
+	shell.open_chat_friend("puck")
+	check(not shell.chat_window().visible, "chat off never shows the chat window")
+	router.open_uri("blazium://chat/friend/puck")
+	check(shell.pending_page == "notice" and shell.notice == LabPolicy.CHAT_OFF, "a chat link says chat is off")
+	var refused: Dictionary = mcp.refusal({"target": "puck", "text": "hi"}, "send_message")
+	check(bool(refused.get("blocked_by_policy", false)) and str(refused.get("error", "")) == LabPolicy.CHAT_OFF, "the send_message tool is refused")
+	check(mcp.refusal({}, "friends").is_empty(), "the friends tool still runs")
+	irc.sign_out()
+
+
+func _store_and_wallet_off() -> void:
+	var session: Node = root.get_node("Session")
+	var router: Node = root.get_node("UriRouter")
+	var shell: Node = root.get_node("Shell")
+	var mcp: Node = root.get_node("PlayerMcp")
+	var host := PolicyHost.new()
+	host.signed_in = false
+	session.use_host_for_tests(host)
+	var uid := "11111111-2222-4333-8444-555555555555"
+
+	LabPolicy.use_for_tests({"hide_store": true})
+	session.pending_uri = ""
+	router.open_uri("blazium://search?q=harbor")
+	check(shell.pending_page == "notice" and shell.notice == LabPolicy.STORE_OFF, "a search link says the store is off")
+	check(session.pending_uri == "", "a closed link is not held for after sign-in")
+	host.signed_in = true
+	router.open_uri("blazium://buy/%s" % uid)
+	check(shell.notice == LabPolicy.STORE_OFF, "a buy link says the store is off")
+	router.open_uri("blazium://redeem?code=abc")
+	check(shell.notice == LabPolicy.STORE_OFF, "a redeem link says the store is off")
+	router.open_uri("blazium://library")
+	check(shell.pending_page == "library", "the library link still opens with the store hidden")
+	check(bool(mcp.refusal({"q": "x"}, "search").get("blocked_by_policy", false)), "the search tool is refused")
+	check(bool(mcp.refusal({"code": "c"}, "redeem").get("blocked_by_policy", false)), "the redeem tool is refused")
+	var checked: Dictionary = mcp.uri_check_snapshot("blazium://search?q=x")
+	check(str(checked.get("blocked_by_policy", "")) == LabPolicy.STORE_OFF, "uri_check says the link is closed")
+	var state: Dictionary = mcp.launcher_state_snapshot()
+	check(bool(state["policy"]["hide_store"]) and not bool(state["policy"]["hide_wallet"]), "launcher_state reports the policy")
+
+	LabPolicy.use_for_tests({"hide_wallet": true})
+	router.open_uri("blazium://wallet")
+	check(shell.pending_page == "notice" and shell.notice == LabPolicy.WALLET_OFF, "a wallet link says the wallet is off")
+	check(bool(mcp.refusal({"game_uid": uid}, "purchase").get("blocked_by_policy", false)), "the purchase tool is refused")
+	check(bool(mcp.refusal({"amount_cents": 500}, "top_up_link").get("blocked_by_policy", false)), "the top_up_link tool is refused")
+	check(not mcp.refusal({"game_uid": uid}, "quote").has("blocked_by_policy"), "a quote is still allowed with only the wallet hidden")
+
+	LabPolicy.use_for_tests({})
+	router.open_uri("blazium://search?q=harbor")
+	check(shell.pending_page == "search", "with no policy a search link opens search")
+	check(mcp.uri_check_snapshot("blazium://wallet").get("blocked_by_policy", "x") == "", "with no policy nothing is closed")
+
+
+func _updates_off() -> void:
+	var updates: Node = root.get_node("LauncherUpdates")
+	LabPolicy.use_for_tests({"disable_updates": true})
+	await updates.check_and_prompt(true)
+	check(updates.get_last_summary() == LabPolicy.UPDATES_OFF and not updates._busy, "updates off checks nothing")
+	var installed: Dictionary = await updates.install_cli()
+	check(not bool(installed["ok"]) and str(installed["error"]) == LabPolicy.UPDATES_OFF, "updates off installs no blazium-cli")
+	var updated: Dictionary = await updates.update_cli()
+	check(not bool(updated["ok"]) and str(updated["error"]) == LabPolicy.UPDATES_OFF, "updates off updates no blazium-cli")
+
+
+## The real main scene hides what the policy turns off, and shows it all again with no policy.
+func _main_pages() -> void:
+	var session: Node = root.get_node("Session")
+	var shell: Node = root.get_node("Shell")
+	var installs: Node = root.get_node("Installs")
+	var host := PolicyHost.new()
+	session.use_host_for_tests(host)
+	var uid_owned := "11111111-2222-4333-8444-555555555555"
+	var uid_paid := "66666666-7777-4888-8999-000000000000"
+	var os_name: String = installs.os_name()
+	session._free_games.clear()
+	session._scripted = {
+		"get_profile": {"success": true, "data": {"username": "labuser", "uid": "u-lab"}},
+		"get_library": {"success": true, "data": {"library": [{"game_uid": uid_owned, "name": "Harbor"}]}},
+		"get_game_overview": {"success": true, "data": {"name": "Paid Game", "price_cents": 999, "username": "studio"}},
+		"get_game_changelog": {"success": true, "data": {}},
+		"list_game_files": {"success": true, "data": {"channel": "stable", "files": [{"file_uid": "f1", "os": os_name, "channel": "stable", "downloadable": true, "latest": true, "build_id": "b1"}]}},
+		"get_wallet": {"success": true, "data": {"balance_cents": 1500, "available_cents": 1500}},
+		"get_shelf": {"success": true, "data": {"games": []}},
+		"get_public_games": {"success": true, "data": {"games": []}},
+		"list_friends": {"success": true, "data": {"friends": [{"username": "puck"}], "requests": [], "outgoing": []}},
+	}
+	session.invalidate_library()
+	LabPolicy.use_for_tests({"shared_computer": true, "disable_updates": true, "hide_store": true, "hide_wallet": true, "disable_chat": true})
+	var main: Control = load("res://scenes/main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+
+	check(not main._nav.has("home") and not main._nav.has("wallet"), "the navigation hides Home and Wallet")
+	check(main._nav.has("library") and main._nav.has("profile"), "the navigation keeps Library and Profile")
+	check(not main._chat_button.visible and not main._chat_state.visible, "the Chat button and chat state are hidden")
+	shell.show_page("home")
+	check(main._page == "library", "Home opens the library")
+	shell.show_page("wallet")
+	check(main._page == "notice" and main._status.text == LabPolicy.WALLET_OFF, "the wallet page says it is off")
+	shell.show_search("harbor")
+	check(main._page == "notice" and main._status.text == LabPolicy.STORE_OFF, "the search page says the store is off")
+	shell.show_checkout(uid_paid)
+	check(main._page == "notice", "checkout does not open")
+	shell.show_redeem("")
+	check(main._page == "notice", "redeem does not open")
+
+	shell.show_page("profile")
+	var profile_buttons := _buttons(main)
+	check(not profile_buttons.has("Check for updates"), "Profile has no Check for updates")
+	check(not profile_buttons.has("Install or repair") and not profile_buttons.has("Update"), "Profile cannot install or update blazium-cli")
+	check(not profile_buttons.has("Add to PATH") and profile_buttons.has("Sign out"), "managed profile allows sign-out without changing PATH")
+	check(not " ".join(root.get_node("LauncherUpdates").cli_lines({"state":"missing"})).contains("Choose Install"), "managed profile does not suggest disabled commands")
+	check(_labels(main).contains(LabPolicy.UPDATES_OFF), "Profile says who manages updates")
+
+	shell.show_listing(uid_paid, false)
+	var listing_buttons := _buttons(main)
+	check(not listing_buttons.has("Buy"), "an unowned game has no Buy")
+	check(not _labels(main).contains("$9.99"), "an unowned game shows no price")
+	shell.show_play_card(uid_paid)
+	var pay_buttons := _buttons(main)
+	check(not pay_buttons.has("Pay with balance") and not pay_buttons.has("Pay by card") and not pay_buttons.has("Quote donation"), "no payment buttons")
+	check(_labels(main).contains("not in your library"), "an unowned game says it is not in the library")
+	shell.confirm_install(uid_paid, "")
+	check(not _buttons(main).has("View store page"), "the install prompt does not send the person to the store")
+	shell.show_play_card(uid_owned)
+	var play_buttons := _buttons(main)
+	check(not play_buttons.has("Chat") and play_buttons.has("Report a bug"), "the play card has no Chat")
+
+	var friends: Window = shell._friends
+	friends.refresh()
+	var friend_buttons := _buttons(friends)
+	check(not friend_buttons.has("Chat") and not friend_buttons.has("Invite"), "friends have no Chat or Invite")
+	check(friend_buttons.has("Remove"), "friends can still be removed")
+
+	# The first page stays in the tree, hidden and no longer following navigation, so nothing it connected to
+	# the autoloads points at a freed object.
+	shell.navigate.disconnect(Callable(main, "_show"))
+	main.visible = false
+
+	LabPolicy.use_for_tests({})
+	var plain: Control = load("res://scenes/main.tscn").instantiate()
+	root.add_child(plain)
+	await process_frame
+	check(plain._nav.has("home") and plain._nav.has("wallet"), "with no policy Home and Wallet are in the navigation")
+	check(plain._chat_button.visible, "with no policy the Chat button shows")
+	shell.show_page("home")
+	check(plain._page == "home", "with no policy Home is the store front")
+	shell.show_page("profile")
+	var plain_profile := _buttons(plain)
+	check(plain_profile.has("Check for updates") and plain_profile.has("Install or repair"), "with no policy Profile offers updates")
+	shell.show_listing(uid_paid, false)
+	check(_buttons(plain).has("Buy"), "with no policy an unowned game has Buy")
+	friends.refresh()
+	var plain_friends := _buttons(friends)
+	check(plain_friends.has("Chat") and plain_friends.has("Invite"), "with no policy friends have Chat and Invite")
+	shell.navigate.disconnect(Callable(plain, "_show"))
+	session._scripted = {}

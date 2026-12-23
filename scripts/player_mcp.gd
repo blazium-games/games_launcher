@@ -1,5 +1,8 @@
 extends Node
 ## Player tools only, localhost. Confirm before purchase, top-up, redeem, friend requests, removing a friend, sends, and invites.
+## A computer's managed policy (scripts/lab_policy.gd) refuses the tools for whatever it turns off.
+
+const LabPolicy := preload("res://scripts/lab_policy.gd")
 
 const TOOLS := [
 	["sign_in", "Start signing in. Returns at once. The person finishes in a browser; call session for the link and short code and to see when it is done", {"open_browser": "boolean"}],
@@ -105,6 +108,9 @@ func refusal(args: Dictionary, name: String) -> Dictionary:
 	for key in REQUIRED.get(name, []):
 		if not args.has(key) or str(args.get(key, "")).strip_edges().is_empty():
 			return {"ok": false, "error": "%s is required" % key}
+	var blocked := LabPolicy.tool_block(LabPolicy.active(), name)
+	if blocked != "":
+		return {"ok": false, "error": blocked, "blocked_by_policy": true}
 	if not PUBLIC_TOOLS.has(name) and not Session.is_authenticated():
 		return {"ok": false, "error": SIGN_IN_FIRST, "needs_sign_in": true}
 	return {}
@@ -140,6 +146,7 @@ func launcher_state_snapshot() -> Dictionary:
 		"notice": Shell.notice,
 		"pending_uri": Session.pending_uri,
 		"last_action": last_action,
+		"policy": LabPolicy.summary(LabPolicy.active()),
 		"confirm": {
 			"pending": Confirm.is_pending(),
 			"id": Confirm._pending_id,
@@ -218,6 +225,7 @@ func uri_check_snapshot(raw_uri: String) -> Dictionary:
 		"parsed": parsed,
 		"route": UriRouter.route_plan(parsed) if valid else "",
 		"requires_account": valid and str(parsed.get("host", "")) != "launcher",
+		"blocked_by_policy": UriRouter.policy_block(parsed) if valid else "",
 	}
 
 

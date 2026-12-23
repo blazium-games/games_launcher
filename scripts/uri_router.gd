@@ -3,6 +3,7 @@ extends Node
 
 const UID := "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 const USER := "^[a-z0-9](?:[a-z0-9-]{2,30}[a-z0-9])$"
+const LabPolicy := preload("res://scripts/lab_policy.gd")
 
 var hub_required: String = ""
 
@@ -24,6 +25,11 @@ func open_uri(raw: String) -> void:
 	if not bool(parsed.get("ok", false)):
 		hub_required = str(parsed.get("error", "Could not open that link"))
 		Shell.show_notice(hub_required)
+		return
+	# A link to something this computer's policy turns off says so, and is not kept for after sign-in.
+	var blocked := policy_block(parsed)
+	if blocked != "":
+		Shell.show_notice(blocked)
 		return
 	if not Session.is_authenticated() and str(parsed.get("host", "")) != "launcher":
 		Session.pending_uri = raw
@@ -131,6 +137,11 @@ func _route(parsed: Dictionary) -> void:
 			Shell.open_chat_friend(str(parsed.get("username", "")))
 		"chat_game":
 			Shell.open_chat_game(str(parsed.get("uid", "")))
+
+
+## Why this computer's policy closes a parsed link, or "" when it may open.
+func policy_block(parsed: Dictionary) -> String:
+	return LabPolicy.route_block(LabPolicy.active(), str(parsed.get("host", "")))
 
 
 func route_plan(parsed: Dictionary) -> String:

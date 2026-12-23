@@ -2,6 +2,7 @@ extends Window
 ## Friends list in its own window. Requests are confirmed before they are sent.
 
 const Brand := preload("res://scripts/brand.gd")
+const LabPolicy := preload("res://scripts/lab_policy.gd")
 
 var _box: VBoxContainer
 var _status: Label
@@ -179,16 +180,18 @@ func _friend(row: Dictionary, _playing: Dictionary) -> void:
 	var presence_label := _trimmed(where if where != "" else "offline", "Muted", 50)
 	presence_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	line.add_child(presence_label)
-	var chat := Brand.button("Chat")
-	chat.pressed.connect(func () -> void:
-		Shell.open_chat_friend(username)
-	)
-	line.add_child(chat)
-	var invite := Brand.button("Invite")
-	invite.pressed.connect(func () -> void:
-		_invite(username)
-	)
-	line.add_child(invite)
+	# Chat and invites both use the chat connection, so a computer with chat turned off shows neither.
+	if not LabPolicy.chat_disabled():
+		var chat := Brand.button("Chat")
+		chat.pressed.connect(func () -> void:
+			Shell.open_chat_friend(username)
+		)
+		line.add_child(chat)
+		var invite := Brand.button("Invite")
+		invite.pressed.connect(func () -> void:
+			_invite(username)
+		)
+		line.add_child(invite)
 	var remove := Brand.button("Remove")
 	remove.pressed.connect(func () -> void:
 		Confirm.ask("unfriend", "Remove %s?" % username, "%s will be removed from your friends. You can send a new request later." % username, func () -> void:

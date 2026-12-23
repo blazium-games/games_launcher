@@ -386,6 +386,11 @@ func _main_pages() -> void:
 	session.use_host_for_tests(host)
 	var uid_owned := "11111111-2222-4333-8444-555555555555"
 	var uid_paid := "66666666-7777-4888-8999-000000000000"
+	var images: Node = root.get_node("Images")
+	for game in [uid_paid, uid_owned]:
+		var path: String = "/api/v1/public/games/" + game
+		images._json_memory[path] = {}
+		images._json_memory[path + "/press"] = {}
 	var os_name: String = installs.os_name()
 	session._free_games.clear()
 	session._scripted = {
@@ -469,6 +474,8 @@ func _main_pages() -> void:
 	var plain_friends := _buttons(friends)
 	check(plain_friends.has("Chat") and plain_friends.has("Invite"), "with no policy friends have Chat and Invite")
 
+	_store_limits(session, shell, plain, uid_paid)
+
 	# The windows and status timer outlive the sign-in page. Switch accounts without
 	# restarting the launcher, with the wallet available on a shared computer.
 	LabPolicy.use_for_tests({"shared_computer": true, "disable_updates": true, "disable_chat": true})
@@ -520,6 +527,66 @@ func _main_pages() -> void:
 	session._scripted = {}
 	session.use_host_for_tests(null)
 	host.free()
+
+
+## A stale price, donation or edition must never override the service's disabled capability.
+func _store_limits(session: Node, shell: Node, page: Control, uid: String) -> void:
+	var original: Dictionary = session._scripted["get_game_overview"]
+	var quote := {"price_cents": 999, "total_cents": 999}
+	session._scripted["quote_purchase"] = {"success": true, "data": quote}
+	var game := {"name": "Paid Game", "username": "studio", "price_cents": 999, "donations_enabled": true, "skus": [{"name": "Special", "price_cents": 1500}]}
+	var body := {"asset": game, "payments_disabled": false}
+	session._scripted["get_game_overview"] = {"success": true, "data": body}
+	var mcp: Node = root.get_node("PlayerMcp")
+	var confirm: Node = root.get_node("Confirm")
+	shell.show_checkout(uid)
+	check(_buttons(page).has("Pay by card") and _buttons(page).has("Pay with balance") and _buttons(page).has("Quote donation"), "ordinary payment choices remain available")
+	# A restriction arriving between quote and local confirmation must win.
+	var pay: Button
+	for candidate in page.find_children("*", "Button", true, false):
+		if candidate.text == "Pay with balance":
+			pay = candidate
+	if pay != null:
+		pay.pressed.emit()
+	check(confirm.is_pending(), "the original quote requires confirmation")
+	game["payments_disabled"] = true
+	session._host_log.clear()
+	if confirm.is_pending():
+		confirm._accept()
+	check(not session._host_log.has("purchase_game"), "changed capability blocks a previous quote before payment")
+	check(session.price_is_free({"price_cents": 0.0}) and not session.price_is_free({"price_cents": "unknown"}), "accept numeric zero but never infer free from invalid text")
+	session._free_games[uid] = true
+	shell.show_listing(uid, false)
+	check(not _buttons(page).has("Buy") and not _labels(page).contains("Special") and not _labels(page).contains("$9.99"), "restricted listing omits price, sale and paid editions")
+	check(not _buttons(page).has("Play"), "an unowned restricted game is not automatically playable")
+	shell.show_checkout(uid)
+	check(not _buttons(page).has("Pay with balance") and not _buttons(page).has("Pay by card") and not _buttons(page).has("Quote donation"), "direct checkout never offers disabled payments")
+	session._free_games[uid] = true
+	shell.confirm_install(uid, "")
+	check(not _buttons(page).has("View store page") and not _buttons(page).has("Install"), "restricted install prompt does not use an earlier free result")
+	shell.show_play_card(uid)
+	check(not _buttons(page).has("Pay by card") and not _buttons(page).has("Install"), "play link cannot open stale checkout")
+	for method in ["quote", "purchase"]:
+		for kind in ["donation", "purchase"]:
+			var result: Dictionary = mcp._run({"game_uid": uid, "kind": kind, "amount_cents": 999}, method)
+			check(result.has("error") and not confirm.is_pending(), "unavailable %s via local %s" % [kind, method])
+			if confirm.is_pending():
+				confirm._cancel()
+	check(not session._host_log.has("quote_purchase") and not session._host_log.has("purchase_game") and not session._host_log.has("create_top_up"), "blocked before any payment calls")
+	body["price_cents"] = 0
+	check(not session.price_is_free(body), "stale zero does not override a restricted paid asset")
+	body["price_cents"] = 999
+	game["price_cents"] = 0
+	check(not session.price_is_free(body), "conflicting prices in reverse order stay unavailable")
+	body.erase("price_cents")
+	shell.show_listing(uid, false)
+	check(_buttons(page).has("Play") and not _buttons(page).has("Buy"), "genuinely free restricted game remains playable")
+	body["payments_disabled"] = true
+	game["payments_disabled"] = false
+	check(not session.can_show_purchase(body), "restricted envelope beats a stale nested flag")
+	session._scripted["get_game_overview"] = original
+	session._scripted.erase("quote_purchase")
+	session._free_games.erase(uid)
 
 
 func _shared_packages() -> void:
@@ -591,6 +658,27 @@ func _shared_packages() -> void:
 	failed = await transfer.install_file(owned, "fresh")
 	check(transfer.attempts == 8 and bool(failed.get("cancelled", false)), "cancelling during the backoff stops the next attempt")
 	check(not transfer.install_in_progress() and not FileAccess.file_exists(transfer.partial), "cancel clears the claim and partial file")
+	# The payment capability does not revoke ownership or block free downloads.
+	# Feed inert bytes through the ordinary download and checksum path.
+	var restricted := {"payments_disabled": true, "price_cents": 999}
+	session._scripted["get_game_overview"] = {"success": true, "data": {"asset": restricted}}
+	session._host_log.clear()
+	transfer.content = body
+	transfer.replies = [200, 200]
+	var paid: Dictionary = await transfer.install_file(other, "fresh")
+	check(not paid.get("ok") and transfer.replies.size() == 2 and not session._host_log.has("get_download"), "unowned paid build cannot start a transfer")
+	var entitled: Dictionary = await transfer.install_file(owned, "fresh")
+	check(entitled.get("ok") and FileAccess.get_file_as_string(entitled.path) == body, "existing library access survives a payment restriction")
+	transfer.uninstall(owned)
+	restricted["price_cents"] = 0
+	approval.data.game_uid = other
+	var free: Dictionary = await transfer.install_file(other, "fresh")
+	check(free.get("ok") and FileAccess.get_file_as_string(free.path) == body, "a free class build downloads without a library entitlement")
+	check(transfer.replies.is_empty() and session._host_log.count("get_download") == 2, "both permitted files need fresh download approval")
+	print("Verified two authorised fixture downloads and one denied transfer")
+	transfer.uninstall(other)
+	session._free_games.erase(other)
+	approval.data.game_uid = owned
 	transfer.free()
 	LabPolicy.use_for_tests(policy.options)
 	var installed: Dictionary = await installs.install_file(owned, "fresh")

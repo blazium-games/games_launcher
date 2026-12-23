@@ -845,7 +845,7 @@ func _listing(uid: String, launch_if_owned: bool) -> void:
 	else:
 		_body.add_child(details)
 		_body.add_child(buy)
-	if LabPolicy.may_buy(LabPolicy.active()):
+	if LabPolicy.may_buy(LabPolicy.active()) and Session.can_show_purchase(body):
 		_editions(body, details if wide else _body)
 	_changelog(uid, body, snap.get("changelog", {}), details if wide else _body)
 	_game_extras(uid, body, details if wide else _body)
@@ -1066,8 +1066,9 @@ func _user(username: String) -> void:
 func _install(uid: String, channel: String) -> void:
 	_set_title("Installing %s" % Session.display_name(Session.game_title(uid), uid))
 	_install_uid = uid
-	if not Session.may_play(uid):
-		if not LabPolicy.may_buy(LabPolicy.active()):
+	var access := Session.play_options(uid)
+	if not access.play:
+		if not LabPolicy.may_buy(LabPolicy.active()) or not access.buy:
 			_note("This game is not in your library.")
 			return
 		_note("Buy this game before installing")
@@ -1140,8 +1141,9 @@ func _install_prompt(uid: String, channel: String) -> void:
 		chosen = "stable"
 	var offer := Installs.offer_for(uid)
 	var record := Installs.read_record(uid)
+	var access := Session.play_options(uid)
 	var state := Installs.prompt_state(
-		Installs.is_installed(uid), not offer.is_empty(), Session.may_play(uid), Session.library_is_live(),
+		Installs.is_installed(uid), not offer.is_empty(), access.play, Session.library_is_live(),
 		str(record.get("channel", "")), channel.strip_edges().to_lower())
 	match state:
 		"revoked":
@@ -1153,7 +1155,7 @@ func _install_prompt(uid: String, channel: String) -> void:
 			return
 		"buy":
 			_set_title(title)
-			if not LabPolicy.may_buy(LabPolicy.active()):
+			if not LabPolicy.may_buy(LabPolicy.active()) or not access.buy:
 				_body.add_child(_line("This game is not in your library."))
 				return
 			_body.add_child(_line("Buy this game before installing."))
@@ -1227,8 +1229,9 @@ func _checkout(uid: String) -> void:
 func _play(uid: String) -> void:
 	var name := Session.display_name(Session.game_title(uid), uid)
 	_set_title(name)
-	if not Session.may_play(uid):
-		_pay_panel(uid)
+	var access := Session.play_options(uid)
+	if not access.play:
+		_pay_panel(uid, false, access.overview)
 		return
 	var state := Installs.status(uid)
 	var card := Brand.panel()
@@ -1414,7 +1417,7 @@ func _tick_top_up() -> void:
 			_after_pay = {}
 
 
-func _pay_panel(uid: String, headed: bool = false) -> void:
+func _pay_panel(uid: String, headed: bool = false, current: Dictionary = {}) -> void:
 	var policy := LabPolicy.active()
 	if not LabPolicy.may_buy(policy):
 		# No price, no Buy and no card checkout on a computer that hides the store or the wallet.
@@ -1423,18 +1426,19 @@ func _pay_panel(uid: String, headed: bool = false) -> void:
 		var reason := LabPolicy.page_block(policy, "checkout")
 		closed.add_child(Brand.label(reason, "Muted"))
 		return
-	var body := Session.overview(uid)
+	var body := Session.overview(uid) if current.is_empty() else current
 	var box := _centered_card(480)
 	_action_host = box
 	if headed:
 		box.add_child(Brand.label("Checkout", "PageTitle"))
-	if not Session.can_show_purchase(body):
-		box.add_child(_line("Could not load this game."))
+	var problem := Session.payment_error(body)
+	if not problem.is_empty():
+		box.add_child(_line(problem))
 		return
 	var price := _int_field(body, ["price_cents"])
 	var donations := _bool_field(body, ["donations_enabled"])
 	if price > 0:
-		_quote_actions(uid, "purchase", 0, "Buy this game?", "This spends wallet balance.", headed)
+		_quote_actions(uid, "purchase", 0, "Buy this game?", "This spends wallet balance.", headed, body)
 	elif not donations:
 		box.add_child(_line("This game is free."))
 	if donations:
@@ -1451,8 +1455,8 @@ func _pay_panel(uid: String, headed: bool = false) -> void:
 		)
 
 
-func _quote_actions(uid: String, kind: String, amount: int, title: String, detail: String, itemized: bool = false) -> void:
-	var quoted := Session.quote(uid, kind, amount)
+func _quote_actions(uid: String, kind: String, amount: int, title: String, detail: String, itemized: bool = false, current: Dictionary = {}) -> void:
+	var quoted := Session.quote(uid, kind, amount, current)
 	if quoted.has("error"):
 		_host().add_child(_line(_err(quoted)))
 		return
@@ -1497,6 +1501,10 @@ func _quote_actions(uid: String, kind: String, amount: int, title: String, detai
 			return
 		var card_detail := "%s %s" % [Session.purchase_confirm_text(total, "This opens the live Checkout page."), Session.card_checkout_text(cents)]
 		Confirm.ask("top_up", title, card_detail, func () -> void:
+			var problem := Session.payment_error(Session.overview(uid))
+			if not problem.is_empty():
+				_note(problem)
+				return
 			var created := Session.create_top_up(cents)
 			var url := str(created.get("checkout_url", ""))
 			if url.is_empty():
@@ -1758,7 +1766,8 @@ func _purchase_card(uid: String, name: String, body: Dictionary, snap: Dictionar
 	var free := bool(snap.get("free", false))
 	var owned := bool(snap.get("owned", false))
 	# A price is only shown where the game can be bought.
-	if free or owned or LabPolicy.may_buy(LabPolicy.active()):
+	var may_buy := LabPolicy.may_buy(LabPolicy.active()) and Session.can_show_purchase(body)
+	if free or may_buy or (owned and not Session.payments_disabled(body)):
 		var amount := Brand.label("Free" if free else _money(_int_field(body, ["price_cents"])), "PageTitle")
 		amount.add_theme_font_size_override("font_size", 28)
 		box.add_child(amount)
@@ -1780,12 +1789,15 @@ func _purchase_card(uid: String, name: String, body: Dictionary, snap: Dictionar
 				Shell.show_bug(uid)
 			))
 	else:
-		if LabPolicy.may_buy(LabPolicy.active()):
+		if may_buy:
 			box.add_child(_fill_button(_press("Buy", "PrimaryButton", func () -> void:
 				Shell.show_checkout(uid)
 			)))
 		else:
-			box.add_child(Brand.status_pill("Not in your library", "muted"))
+			if Session.payments_disabled(body):
+				box.add_child(_line(Session.payment_error(body)))
+			else:
+				box.add_child(Brand.status_pill("Not in your library", "muted"))
 		if bool(snap.get("may_write", false)):
 			extras.append(_press("Review", "QuietButton", func () -> void:
 				Shell.show_review(uid)

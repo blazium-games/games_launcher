@@ -839,6 +839,9 @@ func sign_out() -> void:
 ## Shared computer: drops everything the last account left in memory or on disk here, so nothing about
 ## it is shown to, or reused for, the next person. The game list and pictures are public and stay.
 func forget_account_memory() -> void:
+	# These display caches can also contain titles and owners from a private library.
+	_titles = {}
+	_owners = {}
 	_library = {}
 	_library_fresh = false
 	_library_live = false

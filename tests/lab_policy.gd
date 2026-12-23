@@ -8,24 +8,6 @@ const FIXTURES := "user://lab_policy_test"
 var _failed := false
 
 
-class QueuedDownload:
-	extends "res://scripts/installs.gd"
-	var replies: Array = []
-	var attempts := 0
-	var had_stale_file := false
-	var partial := ""
-
-	func _download(_url: String, part: String, _game_uid: String, _paint: bool) -> Dictionary:
-		attempts += 1
-		partial = part
-		had_stale_file = had_stale_file or FileAccess.file_exists(part)
-		var file := FileAccess.open(part, FileAccess.WRITE)
-		file.store_string("incomplete fixture")
-		file.close()
-		var code := int(replies.pop_front()) if not replies.is_empty() else 503
-		return {"code":code, "part":part, "error":http_failure_text(code)}
-
-
 class PolicyHost:
 	extends Object
 
@@ -486,8 +468,58 @@ func _main_pages() -> void:
 	friends.refresh()
 	var plain_friends := _buttons(friends)
 	check(plain_friends.has("Chat") and plain_friends.has("Invite"), "with no policy friends have Chat and Invite")
+
+	# The windows and status timer outlive the sign-in page. Switch accounts without
+	# restarting the launcher, with the wallet available on a shared computer.
+	LabPolicy.use_for_tests({"shared_computer": true, "disable_updates": true, "disable_chat": true})
+	var confirm: Node = root.get_node("Confirm")
+	var field: LineEdit = friends.find_children("*", "LineEdit", true, false)[0]
+	session._titles[uid_owned] = "First term"
+	session.remember_owner(uid_owned, "alder")
+	field.text = "fern-study"
+	friends.refresh()
+	check(field.text == "fern-study", "an ordinary refresh preserves the draft")
+	session._scripted["get_top_up"] = {"success": true, "data": {"status": "pending"}}
+	shell.show_notice("First user's notice")
+	shell.poll_top_up("first-payment")
+	plain._after_pay = {"game": uid_paid}
+	plain._install_uid = uid_owned
+	check(not plain._poll.is_stopped() and plain._polls == 1, "the first user is watching a payment")
+	confirm.ask("friend", "Send friend request?", "Send a friend request to fern-study", func () -> void:
+		check(false, "a previous user's request cannot be confirmed")
+	)
+	check(confirm.is_pending(), "first user has an open confirmation")
+	var irc: Node = root.get_node("IrcClient")
+	var chats: Node = shell.chat_window()
+	irc.nick = "alder"
+	irc._token = "local-fixture"
+	chats._on_status("Chat login failed")
+	check(is_instance_valid(chats._retry), "first user can retry chat")
+	session.sign_out()
+	check(plain._page == "login" and not host.signed_in, "the first user signed out")
+	check(irc.nick.is_empty() and irc._token.is_empty() and chats._retry == null, "forget the previous chat sign-in and retry")
+	check(session._titles.is_empty() and session._owners.is_empty(), "forget library title and owner hints")
+	check(shell.notice.is_empty() and shell.pending_extra.is_empty() and shell.pending_page == "login", "forget the previous page and its arguments")
+	check(not confirm.is_pending() and not confirm._action.is_valid() and confirm.pending_body().is_empty(), "forget the confirmation and its callback")
+	check(plain._poll.is_stopped() and plain._poll_uid.is_empty() and plain._after_pay.is_empty() and plain._polls == 0, "forget checkout and stop watching for payment")
+	var previous_calls: int = session._host_log.size()
+	plain._tick_top_up()
+	plain._on_install_progress(uid_owned, 256, 1024)
+	check(session._host_log.size() == previous_calls and plain._status.text.is_empty(), "late events leave the sign-in screen untouched")
+	host.signed_in = true
+	session.profile = {"username": "second"}
+	session._scripted["list_friends"] = {"success": true, "data": {"friends": [], "requests": [], "outgoing": []}}
+	shell.show_page("profile")
+	friends.refresh()
+	check(field.text.is_empty() and not _labels(friends).contains("puck"), "the second user sees neither the first user's draft nor friends")
+	check(_labels(plain).contains("second") and not plain._notice.visible, "the second user starts with their own profile")
+	confirm.ask("friend", "New request", "Second user", func () -> void: pass)
+	check(confirm.pending_body() == "Second user", "a new confirmation can open normally")
+	confirm._cancel()
 	shell.navigate.disconnect(Callable(plain, "_show"))
 	session._scripted = {}
+	session.use_host_for_tests(null)
+	host.free()
 
 
 func _shared_packages() -> void:
@@ -541,7 +573,8 @@ func _shared_packages() -> void:
 	session._scripted["get_download"] = approval
 	# Run the real install loop with deterministic transport failures and no staged file.
 	LabPolicy.use_for_tests({"shared_computer":true})
-	var transfer := QueuedDownload.new()
+	# Load after the autoloads are ready. The parent script uses Session.
+	var transfer: Node = load("res://tests/fixtures/queued_download.gd").new()
 	root.add_child(transfer)
 	transfer.replies = [408, 503, 403]
 	var failed: Dictionary = await transfer.install_file(owned, "fresh")

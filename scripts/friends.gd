@@ -6,6 +6,7 @@ const LabPolicy := preload("res://scripts/lab_policy.gd")
 
 var _box: VBoxContainer
 var _status: Label
+var _username: LineEdit
 var _invite_picker: OptionButton
 var _invite_send: Button
 
@@ -41,15 +42,15 @@ func _ready() -> void:
 	_box.add_child(_status)
 	var row := HBoxContainer.new()
 	_box.add_child(row)
-	var name := LineEdit.new()
-	name.placeholder_text = "username"
-	name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	name.size_flags_stretch_ratio = 1
-	name.custom_minimum_size = Vector2(120, 40)
-	row.add_child(name)
+	_username = LineEdit.new()
+	_username.placeholder_text = "username"
+	_username.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_username.size_flags_stretch_ratio = 1
+	_username.custom_minimum_size = Vector2(120, 40)
+	row.add_child(_username)
 	var add := Brand.button("Add friend", "PrimaryButton")
 	add.pressed.connect(func () -> void:
-		var username := name.text.strip_edges().to_lower()
+		var username := _username.text.strip_edges().to_lower()
 		if username.is_empty():
 			return
 		Confirm.ask("friend", "Send friend request?", "Send a friend request to %s" % username, func () -> void:
@@ -72,6 +73,7 @@ func refresh() -> void:
 		_box.remove_child(node)
 		node.free()
 	if not Session.is_authenticated():
+		_username.text = ""
 		_status.text = "Sign in to see friends"
 		return
 	_clear_invite_picker()

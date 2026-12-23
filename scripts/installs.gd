@@ -8,7 +8,13 @@ const CHANNELS := ["stable", "alpha", "beta", "dev", "custom"]
 const STALL_MS := 20000
 const OVERALL_MS := 30 * 60 * 1000
 const MAX_DOWNLOAD_BYTES := 32 * 1024 * 1024 * 1024
+# ZIPReader allocates an entire entry. Keep individual files and mod overlays
+# bounded, even when an ordinary game consists of many separate chunks.
 const MAX_UNCOMPRESSED := 512 * 1024 * 1024
+const MAX_GAME_EXPANDED := 5 * 1024 * 1024 * 1024
+const MAX_ZIP_DIRECTORY := 32 * 1024 * 1024
+const DIRECT_HINT := "Use the direct download on the game page and unpack it manually."
+var _archive_error := ""
 const MODS_DIR := "mods"
 
 var _procs: Dictionary = {}
@@ -409,9 +415,9 @@ func _store(prepared: Dictionary, fetched: Dictionary) -> Dictionary:
 	var launch_sha := got
 	if _is_zip(dest):
 		var extract_dir := game_dir(game_uid).path_join("game")
-		if not _extract_zip(dest, extract_dir):
+		if not _extract_zip(dest, extract_dir, MAX_GAME_EXPANDED, true, str(prepared.get("entry", ""))):
 			DirAccess.remove_absolute(dest)
-			return {"ok": false, "error": "Could not extract the game"}
+			return {"ok": false, "error": _archive_error if _archive_error != "" else "Could not extract the game. Check free space and try again."}
 		var chosen := choose_launch_name(_extracted, str(prepared.get("entry", "")), os_name())
 		if chosen == "":
 			return {"ok": false, "error": "The archive has no launch file"}
@@ -759,10 +765,20 @@ func _zip_entry_ok(name: String) -> bool:
 	return rel != ""
 
 
-func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOMPRESSED, replace_dir: bool = true) -> bool:
+func archive_size_error(file_bytes: int, already_planned: int, budget: int) -> String:
+	if file_bytes < 0 or file_bytes > MAX_UNCOMPRESSED:
+		return "A file in this game exceeds the 512 MiB per-file limit. " + DIRECT_HINT
+	if already_planned > budget - file_bytes:
+		return "The unpacked game exceeds the %s limit. " % String.humanize_size(budget) + DIRECT_HINT
+	return ""
+
+
+func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOMPRESSED, replace_dir: bool = true, launch_entry: Variant = null) -> bool:
+	_archive_error = ""
 	_extracted = PackedStringArray()
 	var declared := zip_declared_sizes(zip_path)
 	if not bool(declared.get("ok", false)):
+		_archive_error = "This ZIP format cannot be installed by the Launcher. " + DIRECT_HINT
 		return false
 	var planned: Array = []
 	var total := 0
@@ -773,10 +789,21 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 		if rel.ends_with("/") or not _zip_entry_ok(rel):
 			continue
 		var declared_size := int(entry.get("size", -1))
-		if declared_size < 0 or declared_size > max_bytes or total + declared_size > max_bytes:
+		_archive_error = archive_size_error(declared_size, total, max_bytes)
+		if not _archive_error.is_empty():
 			return false
 		total += declared_size
 		planned.append({"name": rel, "size": declared_size})
+	if planned.is_empty():
+		_archive_error = "The archive has no files to install."
+		return false
+	var remaining := disk_free_bytes(dest_dir)
+	if total > MAX_UNCOMPRESSED and remaining < 0:
+		_archive_error = "Could not confirm free space for this large game. " + DIRECT_HINT
+		return false
+	if remaining >= 0 and remaining < total:
+		_archive_error = "Unpacking needs %s. Only %s is free. Free up space and retry." % [String.humanize_size(total), String.humanize_size(remaining)]
+		return false
 	var temp := dest_dir + ".partial"
 	_remove_dir(temp)
 	var reader := ZIPReader.new()
@@ -814,8 +841,16 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 			break
 		_extracted.append(rel)
 	reader.close()
+	if not failed and launch_entry != null and choose_launch_name(_extracted, str(launch_entry), os_name()) == "":
+		_archive_error = "The archive has no launch file."
+		failed = true
+	# No swap or overlay write is safe after even one partial file.
+	if failed:
+		_remove_dir(temp)
+		_extracted = PackedStringArray()
+		return false
 	var placed := _swap_dir(temp, dest_dir) if replace_dir else _merge_into(temp, dest_dir)
-	if failed or not placed:
+	if not placed:
 		_remove_dir(temp)
 		_extracted = PackedStringArray()
 		return false
@@ -963,8 +998,22 @@ func space_error_for(free_bytes: int, need: int, folder: String) -> String:
 	return "Not enough free space in %s" % folder
 
 
-func disk_free_bytes(_path: String) -> int:
-	return _free_override
+func disk_free_bytes(path: String) -> int:
+	if _free_override >= 0:
+		return _free_override
+	var folder := path.get_base_dir()
+	while folder != "":
+		var dir := DirAccess.open(folder)
+		if dir != null:
+			if not dir.has_method("get_space_left"):
+				return -1
+			var available := int(dir.call("get_space_left"))
+			return available if available > 0 else -1
+		var parent := folder.get_base_dir()
+		if parent == folder:
+			break
+		folder = parent
+	return -1
 
 
 func write_failure(path: String) -> String:
@@ -1045,6 +1094,14 @@ func channel_missing_text(channel: String, rows: Variant, host_os: String) -> St
 
 
 func _is_zip(path: String) -> bool:
+	# Preserve plain payloads even when a creator used a .zip suffix. A ZIP
+	# signature with unsupported metadata must never be treated as launchable.
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file != null:
+		var signature := file.get_32() if file.get_length() >= 4 else 0
+		file.close()
+		if signature == 0x04034b50 or signature == 0x06054b50:
+			return true
 	return bool(zip_declared_sizes(path).get("ok", false))
 
 
@@ -1312,7 +1369,7 @@ func zip_declared_sizes(path: String) -> Dictionary:
 		return {"ok": false}
 	var cd_size := _u32(tail, eocd + 12)
 	var cd_off := _u32(tail, eocd + 16)
-	if cd_size < 0 or cd_off < 0 or cd_off + cd_size > length:
+	if cd_size < 0 or cd_size > MAX_ZIP_DIRECTORY or cd_off < 0 or cd_off == 0xFFFFFFFF or cd_off + cd_size > length:
 		file.close()
 		return {"ok": false}
 	file.seek(cd_off)

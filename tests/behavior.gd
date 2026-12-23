@@ -357,6 +357,7 @@ func _install_safety(installs: Node, session: Node) -> void:
 	check(not bool(escaped.get("ok", false)) and not installs.is_installed(game), "escaped dest is not installed")
 	check(not FileAccess.file_exists(outside), "escaped dest is not written")
 
+	_archive_boundaries(installs, dir)
 	var zip_dir := dir.path_join("overlay")
 	DirAccess.make_dir_recursive_absolute(zip_dir)
 	var keep := FileAccess.open(zip_dir.path_join("keep.txt"), FileAccess.WRITE)
@@ -372,6 +373,19 @@ func _install_safety(installs: Node, session: Node) -> void:
 	check(not installs._extract_zip(zip_path, zip_dir, 4), "oversize declared entry is refused")
 	check(FileAccess.get_file_as_string(zip_dir.path_join("keep.txt")) == "stay", "failed extract leaves the folder")
 	check(not FileAccess.file_exists(zip_dir.path_join("readme.txt")), "failed extract does not leave partial files")
+	var chunk_limit: int = installs.MAX_UNCOMPRESSED
+	var game_limit: int = installs.MAX_GAME_EXPANDED
+	check(installs.archive_size_error(chunk_limit, game_limit - chunk_limit, game_limit) == "", "ten separate 512 MiB files fit the game budget")
+	check(installs.archive_size_error(chunk_limit + 1, 0, game_limit).contains("512 MiB"), "a single oversized file still fails")
+	check(installs.archive_size_error(1, game_limit, game_limit).contains("direct download"), "the aggregate game limit explains how to continue")
+	check(installs.archive_size_error(1, chunk_limit, chunk_limit) != "", "mod overlay budget stays unchanged")
+	installs._free_override = 4
+	check(not installs._extract_zip(zip_path, zip_dir, 8), "insufficient unpack space fails before placement")
+	check(installs._archive_error.contains("Free up space"), "the player can act on the free space error")
+	installs._free_override = -1
+	check(not installs._extract_zip(zip_path, zip_dir, 8, true, ""), "a ZIP with no launch file cannot replace the previous game")
+	check(FileAccess.get_file_as_string(zip_dir.path_join("keep.txt")) == "stay", "missing launch file keeps the old game")
+	check(not DirAccess.dir_exists_absolute(zip_dir + ".partial"), "rejected files are discarded")
 	installs.uninstall(game)
 
 	session.invalidate_library()
@@ -739,3 +753,40 @@ func _sha(body: PackedByteArray) -> String:
 	ctx.start(HashingContext.HASH_SHA256)
 	ctx.update(body)
 	return ctx.finish().hex_encode()
+
+
+# Exercise the same size guard with real, small archives instead of allocating 512 MiB.
+func _archive_boundaries(installs: Node, dir: String) -> void:
+	var limit := 512
+	for sizes in [[511], [512], [513], [256, 255], [256, 256], [256, 257]]:
+		var total := 0
+		var name := "boundary-" + str(sizes.size()) + "-" + str(sizes[-1])
+		var folder := dir.path_join(name)
+		var target := folder.path_join("current")
+		check(DirAccess.make_dir_recursive_absolute(target) == OK, name + " target")
+		var keep := FileAccess.open(target.path_join("old.txt"), FileAccess.WRITE)
+		check(keep != null, name + " previous install")
+		if keep == null:
+			continue
+		keep.store_string("previous copy")
+		keep.close()
+		var archive := folder.path_join("payload.zip")
+		var zip := ZIPPacker.new()
+		check(zip.open(archive) == OK, name + " ZIP opens")
+		for n in sizes.size():
+			var size := int(sizes[n])
+			total += size
+			check(zip.start_file("content-" + str(n) + ".txt") == OK, name + " member opens")
+			check(zip.write_file("x".repeat(size).to_utf8_buffer()) == OK, name + " member writes")
+			check(zip.close_file() == OK, name + " member closes")
+		check(zip.close() == OK, name + " ZIP closes")
+		var result: bool = installs._extract_zip(archive, target, limit)
+		check(result == (total <= limit), name + " honors the combined size including exact fit")
+		check(not DirAccess.dir_exists_absolute(target + ".partial"), name + " no partial folder")
+		if total > limit:
+			check(FileAccess.get_file_as_string(target.path_join("old.txt")) == "previous copy", name + " preserves prior copy")
+			check(not FileAccess.file_exists(target.path_join("content-0.txt")), name + " no partial install")
+		else:
+			for n in sizes.size():
+				var member := target.path_join("content-" + str(n) + ".txt")
+				check(FileAccess.get_file_as_string(member) == "x".repeat(int(sizes[n])), name + " exact extracted bytes")

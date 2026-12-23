@@ -7,6 +7,7 @@ signal status_changed(message: String)
 signal cli_changed
 
 const CliTools := preload("res://scripts/cli_tools.gd")
+const LabPolicy := preload("res://scripts/lab_policy.gd")
 
 const PRODUCT_ORDER := ["launcher", "cli", "crash_reporter"]
 const PRODUCT_LABELS := {
@@ -145,8 +146,18 @@ func prompt_body(product: String, latest: String, current: String) -> String:
 	return "%s %s is available (current %s). Update now?" % [label, latest, cur]
 
 
+## True when this computer's policy leaves launcher, blazium-cli and crash reporter updates to its administrator.
+## Game updates are not covered.
+func updates_managed() -> bool:
+	return LabPolicy.updates_disabled()
+
+
 func check_and_prompt(clear_session_dismissals: bool = false) -> void:
 	if _busy:
+		return
+	# No check, no prompt and no status line: nothing here may be updated on this computer.
+	if updates_managed():
+		_last_summary = LabPolicy.UPDATES_OFF
 		return
 	if clear_session_dismissals:
 		clear_dismissals()
@@ -253,6 +264,11 @@ func _on_declined() -> void:
 
 
 func _on_accepted() -> void:
+	if updates_managed():
+		_pending = {}
+		_queue.clear()
+		_busy = false
+		return
 	var product := str(_pending.get("product", ""))
 	var latest := str(_pending.get("latest_version", ""))
 	if not update_is_upgrade(latest, _version_floor(_pending)):
@@ -648,6 +664,13 @@ func cli_status() -> Dictionary:
 ## One line each for the panel.
 func cli_lines(status: Dictionary) -> PackedStringArray:
 	var lines := PackedStringArray()
+	if updates_managed():
+		var state := str(status.get("state", ""))
+		if state == "ready" or state == "user_copy_only":
+			lines.append("The command line tools are installed on this computer.")
+		else:
+			lines.append("Ask your administrator if you need the command line tools.")
+		return lines
 	match str(status.get("state", "")):
 		"ready":
 			lines.append("blazium-cli %s is installed at %s" % [status.get("version", ""), status.get("path", "")])
@@ -669,6 +692,8 @@ func cli_lines(status: Dictionary) -> PackedStringArray:
 ## Installs or repairs blazium-cli for this person: the copy that came with the launcher when there is one,
 ## otherwise a download from the CDN, then GitHub, checked against the catalog's SHA-256 either way.
 func install_cli() -> Dictionary:
+	if updates_managed():
+		return {"ok": false, "error": LabPolicy.UPDATES_OFF}
 	if _cli_busy:
 		return {"ok": false, "error": "Another command line tools job is running."}
 	var os_name := OS.get_name()
@@ -751,6 +776,8 @@ func _http(url: String, file: String = "") -> Dictionary:
 ## Updates blazium-cli with its own `update apply`, which checks the SHA-256 and uses the CDN with GitHub as the
 ## fallback. When the tool is missing or too old to do that, a repair brings it back instead.
 func update_cli() -> Dictionary:
+	if updates_managed():
+		return {"ok": false, "error": LabPolicy.UPDATES_OFF}
 	if _cli_busy:
 		return {"ok": false, "error": "Another command line tools job is running."}
 	if resolve_cli() == "":

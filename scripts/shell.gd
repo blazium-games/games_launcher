@@ -4,6 +4,8 @@ extends Node
 signal navigate(page: String, extra: Dictionary)
 signal flash(text: String)
 
+const LabPolicy := preload("res://scripts/lab_policy.gd")
+
 var notice: String = ""
 var pending_page: String = ""
 var pending_extra: Dictionary = {}
@@ -152,18 +154,32 @@ func open_friends() -> void:
 		_friends.refresh()
 
 
+## False, with a short message, when the computer's policy turns chat off.
+func chat_allowed() -> bool:
+	if LabPolicy.chat_disabled():
+		flash.emit(LabPolicy.CHAT_OFF)
+		return false
+	return true
+
+
 ## Shows the Chat window as it is: every open chat, with what has arrived while it was closed.
 func open_chat() -> void:
+	if not chat_allowed():
+		return
 	_reveal(_chats)
 
 
 func open_chat_friend(username: String) -> void:
+	if not chat_allowed():
+		return
 	_reveal(_chats)
 	if _chats.has_method("open_friend"):
 		_chats.open_friend(username)
 
 
 func open_chat_game(game_uid: String) -> void:
+	if not chat_allowed():
+		return
 	_reveal(_chats)
 	if _chats.has_method("open_game"):
 		_chats.open_game(game_uid)

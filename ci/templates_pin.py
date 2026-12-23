@@ -168,12 +168,33 @@ def _check_export(lock: dict[str, Any], editor: str, template: str, template_alt
     return doc, data
 
 
+_SEALED_SYMBOL = re.compile(r"[0-9a-f]{64}\.cms")
+
+
+def stage_symbols(lock: dict[str, Any], host: Path, destination: Path) -> None:
+    """Keep sealed symbol inputs separate from the public launcher package."""
+    expected = {n: h for n, h in lock["sha256"].items() if _SEALED_SYMBOL.fullmatch(n)}
+    if not expected:
+        raise Refused("pin the release's encrypted template symbols before packaging")
+    for name, digest in expected.items():
+        content = _read_once(host / name)
+        if _sha(content) != digest:
+            raise Refused("encrypted template symbols do not match the reviewed lock")
+        _write_new(destination / name, content, 0o600)
+
+
+def cmd_symbols(args: argparse.Namespace) -> int:
+    stage_symbols(load_lock(), Path(args.host_dir), Path(args.destination))
+    return 0
+
+
 def cmd_plan(args: argparse.Namespace) -> int:
     lock = load_lock()
     templates = _template_names(lock, args.template, args.template_alt)
     if args.editor not in lock["sha256"] or not templates:
         return 0
-    _write_stdout([lock["tag"], args.editor, *templates])
+    companions = sorted(name for name in lock["sha256"] if _SEALED_SYMBOL.fullmatch(name))
+    _write_stdout([lock["tag"], args.editor, *templates, *companions])
     return 0
 
 
@@ -269,7 +290,8 @@ def cmd_record(args: argparse.Namespace) -> int:
 def cmd_check_release(args: argparse.Namespace) -> int:
     lock = load_lock()
     dist = Path(args.dist)
-    pinned = set(lock["sha256"].values())
+    editors = {v for k, v in lock["sha256"].items() if ".editor." in k and not _SEALED_SYMBOL.fullmatch(k)}
+    templates = {v for k, v in lock["sha256"].items() if ".template_release." in k and not _SEALED_SYMBOL.fullmatch(k)}
     expected: dict[str, str] = {}
     provenance = sorted(p for p in dist.iterdir() if re.fullmatch(r"engine-provenance(-[A-Za-z0-9_]+)?\.json", p.name))
     if not provenance:
@@ -278,7 +300,7 @@ def cmd_check_release(args: argparse.Namespace) -> int:
         doc = _read_provenance(where)
         if doc.get("tag") != lock["tag"]:
             raise Refused(f"{where} names tag {doc.get('tag')!r}, the lock pins {lock['tag']!r}")
-        if doc.get("editor_sha256") not in pinned or doc.get("template_sha256") not in pinned:
+        if doc.get("editor_sha256") not in editors or doc.get("template_sha256") not in templates:
             raise Refused(f"{where} was not built by the pinned engine")
         files = doc.get("files")
         if not isinstance(files, dict) or not files:
@@ -332,6 +354,11 @@ def main(argv: list[str]) -> int:
     plan = sub.add_parser("plan")
     _engine_args(plan)
     plan.set_defaults(func=cmd_plan)
+
+    seal = sub.add_parser("symbols")
+    seal.add_argument("--host-dir", required=True)
+    seal.add_argument("--destination", required=True)
+    seal.set_defaults(func=cmd_symbols)
 
     export = sub.add_parser("export")
     _engine_args(export)

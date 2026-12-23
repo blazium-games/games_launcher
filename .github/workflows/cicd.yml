@@ -143,6 +143,20 @@ jobs:
           gh release download "$tag" --repo blazium-games/games_module --dir .ci/host --clobber "${patterns[@]}"
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
+      - name: Check private symbol files against the reviewed template pin
+        if: steps.host.outputs.ready == 'true' && github.event_name != 'pull_request'
+        run: python3 ci/templates_pin.py symbols --host-dir .ci/host --destination .ci/sealed
+
+      - name: Retain the verified encrypted companions
+        if: steps.host.outputs.ready == 'true' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-symbols-${{ matrix.platform }}
+          path: .ci/sealed/*.cms
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
       - name: Download chauffeur
         if: steps.host.outputs.ready == 'true'
         shell: bash
@@ -295,6 +309,26 @@ jobs:
           # Signing appends to the file, so a signed program is larger than the unsigned one.
           test "$(stat -c %s signed/BlaziumLauncher.exe)" -gt "$(stat -c %s export/BlaziumLauncher.exe)"
           test "$(stat -c %s signed/chauffeur.exe)" -gt "$(stat -c %s export/chauffeur.exe)"
+      - name: Fetch pinned release verifier
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: blazium-games/ci_cd
+          ref: d16a6a7c1f6ca879600e5984d5cca4e91bb80148
+          path: .ci/symbol-tools
+          persist-credentials: false
+          sparse-checkout: .github/actions/official-symbols
+
+      - name: Download native-symbols-windows for release validation
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: native-symbols-windows
+          path: private-symbols
+
+      - name: Refuse to package a launcher without matching symbols
+        env:
+          SYMBOL_UNWRAP_KEY: ${{ secrets.SYMBOL_UNWRAP_KEY }}
+        run: python3 .ci/symbol-tools/.github/actions/official-symbols/official_symbols.py check --binary signed/BlaziumLauncher.exe --bundles private-symbols
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows-signed-binaries
@@ -438,6 +472,27 @@ jobs:
       - name: Linux export not in this release
         if: steps.linux-export.outcome != 'success'
         run: echo "Linux template was not in the games_module release. Skipping the deb."
+      - name: Fetch pinned release verifier
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: blazium-games/ci_cd
+          ref: d16a6a7c1f6ca879600e5984d5cca4e91bb80148
+          path: .ci/symbol-tools
+          persist-credentials: false
+          sparse-checkout: .github/actions/official-symbols
+
+      - name: Download native-symbols-linuxbsd for release validation
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: native-symbols-linuxbsd
+          path: private-symbols
+
+      - name: Refuse to package a launcher without matching symbols
+        if: steps.linux-export.outcome == 'success'
+        env:
+          SYMBOL_UNWRAP_KEY: ${{ secrets.SYMBOL_UNWRAP_KEY }}
+        run: python3 .ci/symbol-tools/.github/actions/official-symbols/official_symbols.py check --binary export/BlaziumLauncher --bundles private-symbols
+
       - name: Build deb
         if: steps.linux-export.outcome == 'success'
         env:
@@ -508,7 +563,7 @@ jobs:
 
   release:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [sign-windows, package-linux, version]
+    needs: [sign-windows, package-linux, version, publish-blazium-games]
     # The Spaces keys live in production, so this job waits for the same approval as signing.
     environment: production
     runs-on: ubuntu-latest
@@ -647,7 +702,11 @@ jobs:
 
   publish-blazium-games:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [version, release]
+    needs: [sign-windows, package-linux, version]
+    environment: production
+    concurrency:
+      group: launcher-store-upload
+      cancel-in-progress: false
     runs-on: ubuntu-22.04
     steps:
       - name: Install chauffeur
@@ -656,19 +715,55 @@ jobs:
           npm install -g @blazium-games/cli
           chauffeur --version
 
-      - name: Download launcher installers from GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VER: ${{ needs.version.outputs.version }}
+      - name: Fetch pinned release verifier
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: blazium-games/ci_cd
+          ref: d16a6a7c1f6ca879600e5984d5cca4e91bb80148
+          path: .ci/symbol-tools
+          persist-credentials: false
+          sparse-checkout: .github/actions/official-symbols
+
+      - name: Download native-symbols-* for release validation
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: native-symbols-*
+          path: private-symbols
+
+      - name: Download windows-signed-binaries for release validation
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: windows-signed-binaries
+          path: images
+
+      - name: Download export-linuxbsd for release validation
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: export-linuxbsd
+          path: images
+
+      - name: Fetch the trusted launcher pin checker
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          path: .ci/launcher
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*-installer"
+          merge-multiple: true
+          path: dist
+      - name: Verify both signed installer inputs before private registration
         run: |
           set -euo pipefail
-          mkdir -p dist
-          gh release download "launcher-v${VER}" --repo "$GITHUB_REPOSITORY" --dir dist
+          python3 .ci/launcher/ci/templates_pin.py check-release --dist dist
+          test "$(find dist -maxdepth 1 -type f -name '*.exe' | wc -l)" -eq 1
+          test "$(find dist -maxdepth 1 -type f -name '*.deb' | wc -l)" -eq 1
 
       - name: Upload Windows and Linux installers to Blazium Games via chauffeur
         env:
           BLAZIUM_ACCESS_TOKEN: ${{ secrets.BLAZIUM_ACCESS_TOKEN }}
           BLAZIUM_SECRET_KEY: ${{ secrets.BLAZIUM_SECRET_KEY }}
+          SYMBOL_UNWRAP_KEY: ${{ secrets.SYMBOL_UNWRAP_KEY }}
           VER: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
@@ -679,8 +774,8 @@ jobs:
             local os="$1"
             local file="$2"
             if [ -z "$file" ] || [ ! -f "$file" ]; then
-              echo "Skipping missing ${os} x86_64 artifact"
-              return 0
+              echo "::error::Missing required ${os} x86_64 installer"
+              exit 1
             fi
             cat > "addfiles-${os}.yml" <<EOF
           version: v1
@@ -699,6 +794,9 @@ jobs:
             local upload build_id
             upload=$(chauffeur addfiles --asset "addfiles-${os}.yml" --os "$os" --arch x86_64 --channel stable --external-id "$VER" --json)
             build_id=$(jq -er '.builds[0].build_id | select(type=="string" and length>0)' <<<"$upload")
+            local image=images/export-linuxbsd/BlaziumLauncher
+            if [[ "$os" == windows ]]; then image=images/windows-signed-binaries/BlaziumLauncher.exe; fi
+            BLAZIUM_GAMES_BUILD_ID="$build_id" python3 .ci/symbol-tools/.github/actions/official-symbols/official_symbols.py publish --binary "$image" --bundles private-symbols
             # No events are written. A fallback match would hide a broken upload.
             local response status
             response=$(curl -fsS --max-time 30 -w '\n%{http_code}' \

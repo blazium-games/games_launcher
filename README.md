@@ -116,3 +116,9 @@ The launcher source is public, but the export templates are not. They come from 
 ## License
 
 Licensed under the MIT License — see [LICENSE](LICENSE).
+
+### Native release symbols
+
+Use a reviewed games_module template release that includes encrypted Breakpad companions. Pin the editor, template images and matching `.cms` files together with `ci/templates_pin.py pin`. Keep the existing lock until that release has been reviewed. A binary-only pin cannot be used for publication.
+
+The private template producer needs the public certificate in `SYMBOL_RECIPIENT_CERT`. The protected release jobs need the corresponding `SYMBOL_UNWRAP_KEY` and their existing launcher project deploy key. Each final image is checked again before packaging. The symbol upload uses the registered launcher build ID and checks the returned debug IDs and SHA-256 digests. Never include a PDB, private key or unencrypted symbols in the installer.

@@ -1,10 +1,10 @@
 # Deploy Blazium Games Launcher on Windows lab PCs
 
-**Pilot guide for campus IT.** Use the signed x64 Windows release containing [the shared-computer policy](https://github.com/blazium-games/games_launcher/pull/65). The example uses [Launcher 0.2.59](https://github.com/blazium-games/games_launcher/releases/tag/launcher-v0.2.59). Version 0.2.58 predates these settings. The instructions below follow the [installer source](https://github.com/blazium-games/games_launcher/blob/e6ea5237203ec094ff53c9a7b50094a5f33b19d1/packaging/windows/blazium-games.iss). No managed-device trial has been performed.
+**Pilot guide for campus IT.** Use the signed x64 Windows release containing [the shared-computer policy](https://github.com/blazium-games/games_launcher/pull/65) and [optional staged packages](https://github.com/blazium-games/games_launcher/pull/66). The example uses [Launcher 0.2.60](https://github.com/blazium-games/games_launcher/releases/tag/launcher-v0.2.60). Version 0.2.59 introduced the policy and 0.2.60 added the optional staged packages. Version 0.2.58 predates these settings. The instructions below follow the [installer source](https://github.com/blazium-games/games_launcher/blob/dfc27498d8db1251a98fa5e35a25adaf229356ae/packaging/windows/blazium-games.iss). No managed-device trial has been performed.
 
 ## Prepare one version
 
-For the 0.2.59 pilot, the published catalog and release list `BlaziumLauncher-Setup-0.2.59.exe`, 47,994,584 bytes, with SHA-256 `47f38f880254392485e2df0b5dad9443461261ef1e89bed25ed761b08ff495f1`. If you select a newer release, update the expected values and the detection script together.
+For the 0.2.60 pilot, the published catalog and release list `BlaziumLauncher-Setup-0.2.60.exe`, 47,997,952 bytes, with SHA-256 `d3960cbb5b8f59a40de1186d571eafa03591414816a474db3a270d616af17b9c`. If you select a newer release, update the expected values and the detection script together.
 
 1. In the [official launcher catalog](https://cdn.blazium.online/launcher/launcher.json), choose the approved version and its `windows` / `x86_64` download. Record its version, filename, size and SHA-256. Keep a copy of the previous approved package and policy for recovery.
 2. Stage the signed EXE under the local name `C:\Lab\Source\BlaziumLauncher-Setup.exe`. Keep only this file in that directory. Use separate folders for packaging tools, output and policy.
@@ -40,7 +40,7 @@ The launcher reads this file at startup. Restart it after changes. Use literal b
 - **Store and wallet** hide shopping and payment controls. Direct listing links can still open. Students can install eligible free or owned games.
 - **Chat** disables the connection and invitations. The friends list remains available.
 
-Version 0.2.59 does not read a shared package folder. On versions that support [staged packages](../lab-policy.md#stage-game-packages), configure the optional folder separately and verify access with the second profile. Plan disk space per profile. Test loss of local data on sign-out with disposable samples before assigning work.
+Version 0.2.60 can read an optional shared package folder. To use one, follow the [staged packages](../lab-policy.md#stage-game-packages) instructions, configure the folder separately and verify access with the second profile. Staged packages still require live access to the service and a current download authorization, including the scan decision. Plan disk space per profile. Test loss of local data on sign-out with disposable samples before assigning work.
 
 ## Set the commands and detection rule
 
@@ -50,7 +50,7 @@ Use the same commands for either management system. Run this install command fro
 BlaziumLauncher-Setup.exe /SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /TASKS="addpath" /LOG
 ```
 
-These [Inno Setup switches](https://jrsoftware.org/ishelp/topic_setupcmdline.htm) select the machine PATH task and omit the optional Hub download. Setup may register `blazium://` links. If the existing Hub must keep that association, append `/NOCLI` and verify which app handles a link. This [launcher-specific option](https://github.com/blazium-games/games_launcher/blob/e6ea5237203ec094ff53c9a7b50094a5f33b19d1/packaging/windows/blazium-games.iss#L528-L545) controls protocol registration. Shared tools can still be installed.
+These [Inno Setup switches](https://jrsoftware.org/ishelp/topic_setupcmdline.htm) select the machine PATH task and omit the optional Hub download. Setup may register `blazium://` links. If the existing Hub must keep that association, append `/NOCLI` and verify which app handles a link. This [launcher-specific option](https://github.com/blazium-games/games_launcher/blob/dfc27498d8db1251a98fa5e35a25adaf229356ae/packaging/windows/blazium-games.iss#L528-L545) controls protocol registration. Shared tools can still be installed.
 
 For removal, first inspect `UninstallString` in the 64-bit registry under the [Inno Setup application ID](https://jrsoftware.org/ishelp/topic_setup_appid.htm).
 
@@ -64,7 +64,7 @@ If the pilot confirms the path below, use this uninstall command. Otherwise subs
 "C:\Program Files\Blazium\Games\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG
 ```
 
-For application detection, copy [Detect-BlaziumLauncher.ps1](Detect-BlaziumLauncher.ps1). Set `$minimumVersion` to your approved three-part version (default 0.2.59), then sign the script according to campus policy. Run in **64-bit PowerShell**. It checks for `BlaziumLauncher.exe` and a `VERSION` file at or above the approved version under `%ProgramFiles%\Blazium\Games`. Change the paths for a custom installation.
+For application detection, copy [Detect-BlaziumLauncher.ps1](Detect-BlaziumLauncher.ps1). Set `$minimumVersion` to your approved three-part version (default 0.2.60), then sign the script according to campus policy. Run in **64-bit PowerShell**. It checks for `BlaziumLauncher.exe` and a `VERSION` file at or above the approved version under `%ProgramFiles%\Blazium\Games`. Change the paths for a custom installation.
 
 A match prints the installed version and exits zero. A missing or older version produces no output and exits zero. An invalid target, a 32-bit host or a file access error stops the script. Resolve the detection error before retrying deployment. Validate the version value, the executable and the deployed policy independently on the pilot.
 

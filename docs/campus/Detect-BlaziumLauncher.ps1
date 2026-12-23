@@ -1,5 +1,5 @@
 # Set this to the x64 Windows version approved for this assignment.
-$minimumVersion = '0.2.59'
+$minimumVersion = '0.2.60'
 $ErrorActionPreference = 'Stop'
 
 if ($minimumVersion -notmatch '^\d+\.\d+\.\d+$') {

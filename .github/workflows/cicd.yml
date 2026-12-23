@@ -456,6 +456,7 @@ jobs:
             out/*.exe
             out/engine-provenance-windows.json
   package-linux:
+    environment: production
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [export, version]
     runs-on: ubuntu-22.04

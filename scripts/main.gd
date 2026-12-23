@@ -698,6 +698,10 @@ func _profile() -> void:
 		_body.add_child(card)
 	if LauncherUpdates:
 		_body.add_child(_cli_panel())
+	if not LabPolicy.games_folder().is_empty():
+		var source_hint := Brand.label("This computer checks the school's package folder first. Your games and saves stay in your profile.", "Muted")
+		source_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_body.add_child(source_hint)
 	if LabPolicy.updates_disabled():
 		_body.add_child(Brand.label(LabPolicy.UPDATES_OFF, "Muted"))
 	else:

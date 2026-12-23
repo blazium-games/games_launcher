@@ -14,6 +14,8 @@ extends RefCounted
 ##   hide_wallet=true       ; no Wallet page, top-ups or spending balance
 ##   disable_chat=true      ; no chat connection, chat window, chat links or invites
 ##
+##   games_folder="D:/Lab/Packages" ; optional read-only local package source managed by IT
+##
 ## No file means the launcher behaves as it always has. A key that is missing, misspelled or not a boolean
 ## is left off and named in "problems". Only the administrator should be able to change the file; see
 ## docs/lab-policy.md for the folder permissions.
@@ -60,7 +62,7 @@ static func policy_path(os_name: String) -> String:
 
 ## Every option off: what the launcher does with no policy file.
 static func defaults() -> Dictionary:
-	var options := {}
+	var options := {"games_folder": ""}
 	for key in KEYS:
 		options[key] = false
 	return options
@@ -92,6 +94,12 @@ static func from_config(cfg: ConfigFile) -> Dictionary:
 		return {"options": options, "problems": problems}
 	for key in cfg.get_section_keys(SECTION):
 		var value: Variant = cfg.get_value(SECTION, key)
+		if key == "games_folder":
+			if typeof(value) == TYPE_STRING and valid_folder(str(value), OS.get_name()):
+				options[key] = str(value).replace("\\", "/").trim_suffix("/")
+			else:
+				problems.append("games_folder must be a local absolute folder. Shared packages are off.")
+			continue
 		if not KEYS.has(key):
 			problems.append("Unknown option %s is ignored." % key)
 			continue
@@ -103,6 +111,32 @@ static func from_config(cfg: ConfigFile) -> Dictionary:
 		if section != SECTION:
 			problems.append("Section [%s] is ignored." % section)
 	return {"options": options, "problems": problems}
+
+
+## Never look up packages on remote shares, at the filesystem root or in a
+## Godot virtual directory. IT controls this value, never the signed-in account.
+static func valid_folder(raw: String, system: String) -> bool:
+	var path := raw.replace("\\", "/").trim_suffix("/")
+	if path.is_empty() or path != path.strip_edges() or path.contains("//"):
+		return false
+	if system == "Windows":
+		if path.length() < 4 or path.substr(1, 2) != ":/" or not path[0].to_lower() in "abcdefghijklmnopqrstuvwxyz":
+			return false
+		path = path.substr(3)
+	else:
+		if not path.begins_with("/"):
+			return false
+		path = path.substr(1)
+	if path.contains(":") or path.contains("\n") or path.contains("\r"):
+		return false
+	for segment in path.split("/"):
+		if segment.is_empty() or segment.ends_with(".") or segment.ends_with(" "):
+			return false
+	return true
+
+
+static func games_folder() -> String:
+	return str(active().get("games_folder", ""))
 
 
 ## The policy for this computer. Read from the fixed path the first time it is asked for.
@@ -122,6 +156,8 @@ static func use_for_tests(options: Dictionary) -> void:
 	for key in KEYS:
 		if options.has(key):
 			merged[key] = bool(options[key])
+	if valid_folder(str(options.get("games_folder", "")), OS.get_name()):
+		merged["games_folder"] = str(options["games_folder"])
 	_active = merged
 	_loaded = true
 

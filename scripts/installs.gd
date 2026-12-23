@@ -4,6 +4,7 @@ extends Node
 signal progress(game_uid: String, received: int, total: int)
 signal changed(game_uid: String)
 
+const LabPolicy := preload("res://scripts/lab_policy.gd")
 const CHANNELS := ["stable", "alpha", "beta", "dev", "custom"]
 const STALL_MS := 20000
 const OVERALL_MS := 30 * 60 * 1000
@@ -278,7 +279,11 @@ func _install_painted(game_uid: String, file_uid: String) -> Dictionary:
 		_release_install(game_uid)
 		return prepared
 	var part := str(prepared.get("dest", "")) + ".part"
-	var fetched: Dictionary = {}
+	var fetched := await _lab_package(prepared, part)
+	if not fetched.is_empty():
+		var local := _store(prepared, fetched)
+		_release_install(game_uid)
+		return local
 	for attempt in 3:
 		fetched = await _download(str(prepared.get("url", "")), part, game_uid, true)
 		if bool(fetched.get("cancelled", false)) or not retry_after(fetched, attempt):
@@ -288,6 +293,71 @@ func _install_painted(game_uid: String, file_uid: String) -> Dictionary:
 	var stored := _store(prepared, fetched)
 	_release_install(game_uid)
 	return stored
+
+
+# This runs only after _prepare has retrieved a fresh download authorization.
+# That endpoint also rechecks the scan result. Never execute a shared file or
+# pass a shared path into _store, which renames and removes staging files.
+# A miss or a corrupt source falls back to the normal verified download.
+func _lab_package(prepared: Dictionary, part: String) -> Dictionary:
+	var folder := LabPolicy.games_folder()
+	if folder.is_empty() or not bool(prepared.get("lab_eligible", false)) or bool(prepared.get("overlay", false)):
+		return {}
+	var want := checksum_hex(str(prepared.get("checksum", "")))
+	var game := str(prepared.get("game_uid", ""))
+	if want == "" or game == "" or not _path_in_game(game, part) or part != str(prepared.get("dest", "")) + ".part":
+		return {}
+	var dir := DirAccess.open(folder)
+	var name := want + ".pkg"
+	if dir == null or not dir.file_exists(name) or dir.is_link(name):
+		return {}
+	var source := FileAccess.open(folder.path_join(name), FileAccess.READ)
+	if source == null:
+		return {}
+	var total := source.get_length()
+	if total <= 0 or total > MAX_DOWNLOAD_BYTES:
+		source.close()
+		return {}
+	var warning := space_error_for(disk_free_bytes(part), total, part.get_base_dir())
+	if not warning.is_empty():
+		source.close()
+		return {"code": 0, "error": warning}
+	var file := FileAccess.open(part, FileAccess.WRITE)
+	if file == null:
+		source.close()
+		return {"code": 0, "error": write_failure(part)}
+	var hasher := HashingContext.new()
+	hasher.start(HashingContext.HASH_SHA256)
+	var size := 0
+	var error := ""
+	var frame_start := Time.get_ticks_msec()
+	while size < total:
+		if _cancelled(game):
+			error = "Install cancelled"
+			break
+		var chunk := source.get_buffer(mini(total - size, 1024 * 1024))
+		if chunk.is_empty():
+			break
+		var taken := _take_chunk(file, hasher, size, chunk)
+		if not bool(taken.get("ok", false)):
+			error = write_failure(part)
+			break
+		size = int(taken["size"])
+		progress.emit(game, size, total)
+		if Time.get_ticks_msec() - frame_start >= 10:
+			await get_tree().process_frame
+			frame_start = Time.get_ticks_msec()
+	source.close()
+	file.close()
+	if _cancelled(game):
+		error = "Install cancelled"
+	if error != "":
+		return _download_fail(part, error)
+	var digest := hasher.finish().hex_encode()
+	if size != total or digest != want:
+		_discard_part(part)
+		return {}
+	return {"code": 200, "sha256": digest, "size": size, "part": part}
 
 
 func _prepare(game_uid: String, file_uid: String) -> Dictionary:
@@ -344,6 +414,7 @@ func _prepare(game_uid: String, file_uid: String) -> Dictionary:
 		"url": url,
 		"dest": dest,
 		"game_uid": game_uid,
+		"lab_eligible": linked_game == game_uid and row.get("downloadable", false) == true,
 		"checksum": str(link.get("checksum", "")),
 		"file_uid": file_uid,
 		"build_id": str(row.get("build_id", "")),

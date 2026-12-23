@@ -30,6 +30,9 @@ func _ready() -> void:
 
 ## Signing out closes Friends and Chat and forgets their contents. The next account starts clean.
 func _on_signed_out() -> void:
+	notice = ""
+	pending_page = "login"
+	pending_extra = {}
 	for win in [_friends, _chats]:
 		if win != null:
 			win.hide()

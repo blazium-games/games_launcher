@@ -361,8 +361,14 @@ func sign_out() -> void:
 	_pending_joins.clear()
 	_outbox.clear()
 	_join_times.clear()
+	nick = ""
+	_token = ""
+	_host = ""
+	_attempt = 0
+	_ping_sent_ms = 0
 	ChatStore.clear()
 	note_disconnect()
+	_update_state()
 
 
 func note_disconnect() -> void:

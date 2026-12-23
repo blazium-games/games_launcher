@@ -20,6 +20,7 @@ var _yes: Button
 
 
 func _ready() -> void:
+	Session.signed_out.connect(_on_signed_out)
 	_layer = CanvasLayer.new()
 	_layer.layer = 100
 	add_child(_layer)
@@ -83,6 +84,13 @@ func pending_body() -> String:
 
 func is_pending() -> bool:
 	return _panel != null and _panel.visible and _pending_id != ""
+
+
+func _on_signed_out() -> void:
+	_title.text = ""
+	_body.text = ""
+	if is_pending():
+		_cancel()
 
 
 func _accept() -> void:

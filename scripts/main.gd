@@ -394,6 +394,12 @@ func _on_login_state(state: int, error: String) -> void:
 
 
 func _on_signed_out() -> void:
+	# The timer and these fields belong to the window, which survives account changes.
+	_poll.stop()
+	_poll_uid = ""
+	_polls = 0
+	_after_pay = {}
+	_install_uid = ""
 	_show("login", {})
 
 

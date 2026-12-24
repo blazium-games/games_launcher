@@ -11,6 +11,8 @@ signal unread_changed(total: int)
 ## A short sentence for a new private message, mention or invite while the Chat window is not showing it.
 signal notice(text: String)
 
+const LabPolicy := preload("res://scripts/lab_policy.gd")
+
 const MAX_LINES := 500
 const SAVE_LINES := 100
 const MAX_GAME_CHATS := 30
@@ -40,6 +42,22 @@ func _ready() -> void:
 	_save_timer.wait_time = SAVE_DELAY_SEC
 	_save_timer.timeout.connect(flush)
 	add_child(_save_timer)
+	# A shared computer keeps chat in memory only. History saved before the policy was set is removed.
+	if LabPolicy.shared_computer():
+		forget_saved_chats("user://")
+
+
+## Deletes every saved chat file in a folder. Used on a shared computer, where chat is never saved.
+static func forget_saved_chats(dir_path: String) -> int:
+	var dir := DirAccess.open(dir_path)
+	if dir == null:
+		return 0
+	var removed := 0
+	for file_name in dir.get_files():
+		if file_name.begins_with("chat_") and file_name.ends_with(".json"):
+			if dir.remove(file_name) == OK:
+				removed += 1
+	return removed
 
 
 func _notification(what: int) -> void:
@@ -269,6 +287,8 @@ func flush() -> void:
 	if not _dirty or _account == "":
 		return
 	_dirty = false
+	if LabPolicy.shared_computer():
+		return
 	var path := file_for(_account)
 	if path == "":
 		return
@@ -294,7 +314,7 @@ func flush() -> void:
 
 func _load() -> void:
 	var path := file_for(_account)
-	if path == "" or not FileAccess.file_exists(path):
+	if LabPolicy.shared_computer() or path == "" or not FileAccess.file_exists(path):
 		return
 	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
 	if not (parsed is Dictionary) or int(parsed.get("version", 0)) != FILE_VERSION:

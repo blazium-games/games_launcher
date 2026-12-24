@@ -3,6 +3,7 @@ extends Control
 
 const Brand := preload("res://scripts/brand.gd")
 const StoreInfo := preload("res://scripts/store_info.gd")
+const LabPolicy := preload("res://scripts/lab_policy.gd")
 
 var _status: Label
 var _title: Label
@@ -137,7 +138,8 @@ func _chrome() -> Control:
 	var nav := HBoxContainer.new()
 	nav.add_theme_constant_override("separation", 2)
 	nav.alignment = BoxContainer.ALIGNMENT_CENTER
-	for item in [["Home", "home"], ["Library", "library"], ["Wallet", "wallet"], ["Friends", "friends"], ["Profile", "profile"]]:
+	# The computer's policy can hide Home (the store) and Wallet.
+	for item in LabPolicy.nav_items(LabPolicy.active()):
 		var page := str(item[1])
 		var button := Brand.button(str(item[0]), "NavLink")
 		button.custom_minimum_size = Vector2(0, 36)
@@ -174,6 +176,9 @@ func _chrome() -> Control:
 		Shell.open_chat()
 	)
 	bar.add_child(_chat_button)
+	# With chat turned off there is no Chat button and no connection state to show.
+	_chat_state.visible = not LabPolicy.chat_disabled()
+	_chat_button.visible = not LabPolicy.chat_disabled()
 	IrcClient.state_changed.connect(func (text: String) -> void:
 		_chat_state.text = text
 	)
@@ -317,6 +322,13 @@ func _mark_nav(page: String) -> void:
 
 func _show(page: String, extra: Dictionary) -> void:
 	_clear()
+	var policy := LabPolicy.active()
+	if page == "home":
+		page = LabPolicy.home_page(policy)
+	var blocked := LabPolicy.page_block(policy, page)
+	if blocked != "":
+		extra = {"text": blocked}
+		page = "notice"
 	_page = page
 	_set_title("")
 	_note("")
@@ -382,6 +394,12 @@ func _on_login_state(state: int, error: String) -> void:
 
 
 func _on_signed_out() -> void:
+	# The timer and these fields belong to the window, which survives account changes.
+	_poll.stop()
+	_poll_uid = ""
+	_polls = 0
+	_after_pay = {}
+	_install_uid = ""
 	_show("login", {})
 
 
@@ -437,6 +455,12 @@ func _login() -> void:
 		second.add_theme_font_size_override("font_size", 18)
 		second.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		box.add_child(second)
+		if LabPolicy.shared_computer():
+			var shared_notice := Brand.label("Shared computer. Sign out of the Launcher and your browser when you finish.", "Muted")
+			shared_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			shared_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			shared_notice.custom_minimum_size = Vector2(340, 0)
+			box.add_child(shared_notice)
 	else:
 		var line := Brand.label(heading, "Section")
 		line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -680,10 +704,17 @@ func _profile() -> void:
 		_body.add_child(card)
 	if LauncherUpdates:
 		_body.add_child(_cli_panel())
-	_action("Check for updates", func () -> void:
-		if LauncherUpdates:
-			LauncherUpdates.check_and_prompt(true)
-	)
+	if not LabPolicy.games_folder().is_empty():
+		var source_hint := Brand.label("This computer checks the school's package folder first. Your games and saves stay in your profile.", "Muted")
+		source_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_body.add_child(source_hint)
+	if LabPolicy.updates_disabled():
+		_body.add_child(Brand.label(LabPolicy.UPDATES_OFF, "Muted"))
+	else:
+		_action("Check for updates", func () -> void:
+			if LauncherUpdates:
+				LauncherUpdates.check_and_prompt(true)
+		)
 	var sign_out := _press("Sign out", "Button", func () -> void:
 		Session.sign_out()
 	)
@@ -718,6 +749,8 @@ func _cli_panel() -> Control:
 			fact.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			facts.add_child(fact)
 	refresh.call()
+	# Managed installations leave command-line tool changes to the administrator.
+	var managed := LabPolicy.updates_disabled()
 	var install := _press("Install or repair", "Button", func () -> void:
 		var target := LauncherUpdates.cli_target()
 		Confirm.ask("cli_install", "Install blazium-cli?", "Put blazium-cli in %s, checked against its SHA-256. No administrator is needed." % target, func () -> void:
@@ -728,6 +761,7 @@ func _cli_panel() -> Control:
 		)
 	)
 	install.name = "CliInstallButton"
+	install.visible = not managed
 	buttons.add_child(install)
 	var update := _press("Update", "Button", func () -> void:
 		note.text = "Checking for a newer blazium-cli…"
@@ -736,6 +770,7 @@ func _cli_panel() -> Control:
 		refresh.call()
 	)
 	update.name = "CliUpdateButton"
+	update.visible = not managed
 	buttons.add_child(update)
 	var path_button := _press("Add to PATH", "Button", func () -> void:
 		var target := LauncherUpdates.cli_target()
@@ -746,6 +781,7 @@ func _cli_panel() -> Control:
 		)
 	)
 	path_button.name = "CliPathButton"
+	path_button.visible = not managed
 	buttons.add_child(path_button)
 	return card
 
@@ -809,7 +845,8 @@ func _listing(uid: String, launch_if_owned: bool) -> void:
 	else:
 		_body.add_child(details)
 		_body.add_child(buy)
-	_editions(body, details if wide else _body)
+	if LabPolicy.may_buy(LabPolicy.active()) and Session.can_show_purchase(body):
+		_editions(body, details if wide else _body)
 	_changelog(uid, body, snap.get("changelog", {}), details if wide else _body)
 	_game_extras(uid, body, details if wide else _body)
 	if (owned or bool(snap.get("free", false))) and launch_if_owned and Installs.is_installed(uid):
@@ -964,7 +1001,10 @@ func _fill_facts(slot: VBoxContainer, doc: Dictionary) -> void:
 		for tag in tags:
 			flow.add_child(Brand.status_pill(str(tag), "muted"))
 		slot.add_child(flow)
-	var similar := StoreInfo.similar(doc)
+	# Similar games lead into the store, so they are left out when the store is hidden.
+	var similar: Array = []
+	if not LabPolicy.store_hidden():
+		similar = StoreInfo.similar(doc)
 	if not similar.is_empty():
 		slot.add_child(_heading("Similar games"))
 		var flow := HFlowContainer.new()
@@ -1026,7 +1066,11 @@ func _user(username: String) -> void:
 func _install(uid: String, channel: String) -> void:
 	_set_title("Installing %s" % Session.display_name(Session.game_title(uid), uid))
 	_install_uid = uid
-	if not Session.may_play(uid):
+	var access := Session.play_options(uid)
+	if not access.play:
+		if not LabPolicy.may_buy(LabPolicy.active()) or not access.buy:
+			_note("This game is not in your library.")
+			return
 		_note("Buy this game before installing")
 		_action("Buy", func () -> void:
 			Shell.show_checkout(uid)
@@ -1035,9 +1079,13 @@ func _install(uid: String, channel: String) -> void:
 	if Session.ui_preview_active():
 		_note("Downloading %s / %s" % [_bytes(4 * 1024 * 1024), _bytes(80 * 1024 * 1024)])
 		return
-	var file_uid := Installs.pick_file(uid, channel)
+	var listing := Session.files(uid)
+	var issue := Installs.listing_failure_text(listing)
+	if issue != "":
+		_install_failure({"error": issue}, uid, channel)
+		return
+	var file_uid := Installs.pick_listed_file(listing, channel)
 	if file_uid.is_empty():
-		var listing := Session.files(uid)
 		if Installs.browser_instead(listing.get("files", []), Installs.os_name()):
 			_note("This game plays in your browser. It is not downloaded.")
 			_action("Play in your browser", func () -> void:
@@ -1064,10 +1112,7 @@ func _install(uid: String, channel: String) -> void:
 		return
 	bar.queue_free()
 	if result.has("error"):
-		_note(_err(result))
-		_action("Try again", func () -> void:
-			Shell.install_game(uid, channel)
-		)
+		_install_failure(result, uid, channel)
 	else:
 		_note("%s is installed." % name)
 		_action("Play", func () -> void:
@@ -1078,6 +1123,17 @@ func _install(uid: String, channel: String) -> void:
 		)
 
 
+func _install_failure(result: Dictionary, uid: String, channel: String) -> void:
+	_note(_err(result))
+	if not str(result.get("error", "")).contains(Installs.DIRECT_HINT):
+		_action("Try again", func () -> void:
+			Shell.install_game(uid, channel)
+		)
+	_action("Back to library", func () -> void:
+		Shell.show_page("library")
+	)
+
+
 func _install_prompt(uid: String, channel: String) -> void:
 	var title := Session.display_name(Session.game_title(uid), uid)
 	var chosen := channel.strip_edges().to_lower()
@@ -1085,8 +1141,9 @@ func _install_prompt(uid: String, channel: String) -> void:
 		chosen = "stable"
 	var offer := Installs.offer_for(uid)
 	var record := Installs.read_record(uid)
+	var access := Session.play_options(uid)
 	var state := Installs.prompt_state(
-		Installs.is_installed(uid), not offer.is_empty(), Session.may_play(uid), Session.library_is_live(),
+		Installs.is_installed(uid), not offer.is_empty(), access.play, Session.library_is_live(),
 		str(record.get("channel", "")), channel.strip_edges().to_lower())
 	match state:
 		"revoked":
@@ -1098,6 +1155,9 @@ func _install_prompt(uid: String, channel: String) -> void:
 			return
 		"buy":
 			_set_title(title)
+			if not LabPolicy.may_buy(LabPolicy.active()) or not access.buy:
+				_body.add_child(_line("This game is not in your library."))
+				return
 			_body.add_child(_line("Buy this game before installing."))
 			_action("View store page", func () -> void:
 				Shell.show_play_card(uid)
@@ -1169,8 +1229,9 @@ func _checkout(uid: String) -> void:
 func _play(uid: String) -> void:
 	var name := Session.display_name(Session.game_title(uid), uid)
 	_set_title(name)
-	if not Session.may_play(uid):
-		_pay_panel(uid)
+	var access := Session.play_options(uid)
+	if not access.play:
+		_pay_panel(uid, false, access.overview)
 		return
 	var state := Installs.status(uid)
 	var card := Brand.panel()
@@ -1228,9 +1289,10 @@ func _play(uid: String) -> void:
 	_action("Report a bug", func () -> void:
 		Shell.show_bug(uid)
 	)
-	_action("Chat", func () -> void:
-		Shell.open_chat_game(uid)
-	)
+	if not LabPolicy.chat_disabled():
+		_action("Chat", func () -> void:
+			Shell.open_chat_game(uid)
+		)
 	if state != "stopped":
 		_action("Uninstall", func () -> void:
 			_confirm_uninstall(uid, name)
@@ -1355,19 +1417,28 @@ func _tick_top_up() -> void:
 			_after_pay = {}
 
 
-func _pay_panel(uid: String, headed: bool = false) -> void:
-	var body := Session.overview(uid)
+func _pay_panel(uid: String, headed: bool = false, current: Dictionary = {}) -> void:
+	var policy := LabPolicy.active()
+	if not LabPolicy.may_buy(policy):
+		# No price, no Buy and no card checkout on a computer that hides the store or the wallet.
+		var closed := _centered_card(480)
+		closed.add_child(_line("This game is not in your library."))
+		var reason := LabPolicy.page_block(policy, "checkout")
+		closed.add_child(Brand.label(reason, "Muted"))
+		return
+	var body := Session.overview(uid) if current.is_empty() else current
 	var box := _centered_card(480)
 	_action_host = box
 	if headed:
 		box.add_child(Brand.label("Checkout", "PageTitle"))
-	if not Session.can_show_purchase(body):
-		box.add_child(_line("Could not load this game."))
+	var problem := Session.payment_error(body)
+	if not problem.is_empty():
+		box.add_child(_line(problem))
 		return
 	var price := _int_field(body, ["price_cents"])
 	var donations := _bool_field(body, ["donations_enabled"])
 	if price > 0:
-		_quote_actions(uid, "purchase", 0, "Buy this game?", "This spends wallet balance.", headed)
+		_quote_actions(uid, "purchase", 0, "Buy this game?", "This spends wallet balance.", headed, body)
 	elif not donations:
 		box.add_child(_line("This game is free."))
 	if donations:
@@ -1384,8 +1455,8 @@ func _pay_panel(uid: String, headed: bool = false) -> void:
 		)
 
 
-func _quote_actions(uid: String, kind: String, amount: int, title: String, detail: String, itemized: bool = false) -> void:
-	var quoted := Session.quote(uid, kind, amount)
+func _quote_actions(uid: String, kind: String, amount: int, title: String, detail: String, itemized: bool = false, current: Dictionary = {}) -> void:
+	var quoted := Session.quote(uid, kind, amount, current)
 	if quoted.has("error"):
 		_host().add_child(_line(_err(quoted)))
 		return
@@ -1430,6 +1501,10 @@ func _quote_actions(uid: String, kind: String, amount: int, title: String, detai
 			return
 		var card_detail := "%s %s" % [Session.purchase_confirm_text(total, "This opens the live Checkout page."), Session.card_checkout_text(cents)]
 		Confirm.ask("top_up", title, card_detail, func () -> void:
+			var problem := Session.payment_error(Session.overview(uid))
+			if not problem.is_empty():
+				_note(problem)
+				return
 			var created := Session.create_top_up(cents)
 			var url := str(created.get("checkout_url", ""))
 			if url.is_empty():
@@ -1689,18 +1764,23 @@ func _purchase_card(uid: String, name: String, body: Dictionary, snap: Dictionar
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 8)
 	var free := bool(snap.get("free", false))
-	var amount := Brand.label("Free" if free else _money(_int_field(body, ["price_cents"])), "PageTitle")
-	amount.add_theme_font_size_override("font_size", 28)
-	box.add_child(amount)
+	var owned := bool(snap.get("owned", false))
+	# A price is only shown where the game can be bought.
+	var may_buy := LabPolicy.may_buy(LabPolicy.active()) and Session.can_show_purchase(body)
+	if free or may_buy or (owned and not Session.payments_disabled(body)):
+		var amount := Brand.label("Free" if free else _money(_int_field(body, ["price_cents"])), "PageTitle")
+		amount.add_theme_font_size_override("font_size", 28)
+		box.add_child(amount)
 	var extras: Array = []
-	if bool(snap.get("owned", false)) or free:
-		box.add_child(Brand.status_pill("In your library" if bool(snap.get("owned", false)) else "Free to play", "ok"))
+	if owned or free:
+		box.add_child(Brand.status_pill("In your library" if owned else "Free to play", "ok"))
 		box.add_child(_fill_button(_press("Play", "PrimaryButton", func () -> void:
 			Shell.show_play_card(uid)
 		)))
-		extras.append(_press("Chat", "QuietButton", func () -> void:
-			Shell.open_chat_game(uid)
-		))
+		if not LabPolicy.chat_disabled():
+			extras.append(_press("Chat", "QuietButton", func () -> void:
+				Shell.open_chat_game(uid)
+			))
 		if bool(snap.get("may_write", false)):
 			extras.append(_press("Review", "QuietButton", func () -> void:
 				Shell.show_review(uid)
@@ -1709,9 +1789,15 @@ func _purchase_card(uid: String, name: String, body: Dictionary, snap: Dictionar
 				Shell.show_bug(uid)
 			))
 	else:
-		box.add_child(_fill_button(_press("Buy", "PrimaryButton", func () -> void:
-			Shell.show_checkout(uid)
-		)))
+		if may_buy:
+			box.add_child(_fill_button(_press("Buy", "PrimaryButton", func () -> void:
+				Shell.show_checkout(uid)
+			)))
+		else:
+			if Session.payments_disabled(body):
+				box.add_child(_line(Session.payment_error(body)))
+			else:
+				box.add_child(Brand.status_pill("Not in your library", "muted"))
 		if bool(snap.get("may_write", false)):
 			extras.append(_press("Review", "QuietButton", func () -> void:
 				Shell.show_review(uid)
@@ -1732,10 +1818,13 @@ func _owned_row(row: Dictionary) -> void:
 	var row_box := HBoxContainer.new()
 	row_box.add_theme_constant_override("separation", 14)
 	var thumb := Brand.cover(name, 92, false, StoreInfo.thumb_url(row))
-	if StoreInfo.thumb_url(row) == "":
+	if StoreInfo.thumb_url(row) == "" and not Session.ui_preview_active():
+		# Navigating back or retrying can dispose of the card before the reply.
+		var target: WeakRef = weakref(thumb)
 		Images.details(uid, func (doc: Dictionary) -> void:
-			if is_instance_valid(thumb):
-				Brand.apply_cover_image(thumb, StoreInfo.thumb_url(doc))
+			var cover_node := target.get_ref() as Control
+			if cover_node != null:
+				Brand.apply_cover_image(cover_node, StoreInfo.thumb_url(doc))
 		)
 	thumb.custom_minimum_size = Vector2(164, 92)
 	thumb.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN

@@ -75,8 +75,9 @@ func reset() -> void:
 			_tabs.remove_child(page)
 			page.queue_free()
 	_pages.clear()
-	if _status != null:
-		_status.text = ""
+	if _empty != null:
+		_empty.visible = true
+	_on_status("")
 
 
 func tab_count() -> int:

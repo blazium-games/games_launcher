@@ -10,6 +10,8 @@ signal state_changed(text: String)
 signal invite(from_nick: String, game_uid: String)
 signal joined(channel: String)
 
+const LabPolicy := preload("res://scripts/lab_policy.gd")
+
 const IDLE_MS := 90000
 const MAX_TABS := 20
 const CONNECT_MS := 15000
@@ -63,6 +65,9 @@ func _ready() -> void:
 
 ## Starts the one connection for a signed-in session, in the background.
 func begin_session() -> void:
+	# A computer with chat turned off never opens the connection or asks the service for a chat token.
+	if LabPolicy.chat_disabled():
+		return
 	login_refused = false
 	sync_account()
 	connect_session()
@@ -89,6 +94,8 @@ func is_busy() -> bool:
 
 
 func connect_session() -> void:
+	if LabPolicy.chat_disabled():
+		return
 	if login_refused or connected or _tls != null or _tcp != null or _retry_msec > 0:
 		return
 	var session := Session.irc_session()
@@ -183,7 +190,7 @@ func _register() -> void:
 ## after a restart, and it is sent at a pace the server allows.
 func join_game(game_uid: String) -> void:
 	var uid := game_uid.strip_edges().to_lower()
-	if game_join_line(uid).is_empty():
+	if LabPolicy.chat_disabled() or game_join_line(uid).is_empty():
 		return
 	sync_account()
 	ChatStore.want_game(uid)
@@ -227,6 +234,8 @@ func _pump_joins(now: int) -> void:
 
 ## Sends a message, or keeps it until the connection is back. The result says which happened.
 func send_message(target: String, text: String) -> Dictionary:
+	if LabPolicy.chat_disabled():
+		return {"ok": false, "queued": false, "error": LabPolicy.CHAT_OFF}
 	var command := privmsg_line(target, text)
 	if command.is_empty():
 		return {"ok": false, "queued": false, "error": "There is nothing to send, or the name is not valid."}
@@ -352,8 +361,14 @@ func sign_out() -> void:
 	_pending_joins.clear()
 	_outbox.clear()
 	_join_times.clear()
+	nick = ""
+	_token = ""
+	_host = ""
+	_attempt = 0
+	_ping_sent_ms = 0
 	ChatStore.clear()
 	note_disconnect()
+	_update_state()
 
 
 func note_disconnect() -> void:

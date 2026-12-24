@@ -357,6 +357,19 @@ func _install_safety(installs: Node, session: Node) -> void:
 	check(not bool(escaped.get("ok", false)) and not installs.is_installed(game), "escaped dest is not installed")
 	check(not FileAccess.file_exists(outside), "escaped dest is not written")
 
+	_archive_boundaries(installs, dir)
+	var marker_archive := dir.path_join("empty-marker.zip")
+	var marker_pack := ZIPPacker.new()
+	check(marker_pack.open(marker_archive) == OK, "open empty marker fixture")
+	check(marker_pack.start_file("Content/Keep.txt") == OK, "add empty marker")
+	check(marker_pack.close_file() == OK, "finish empty marker")
+	check(marker_pack.start_file("run.exe") == OK, "add sample entry")
+	check(marker_pack.write_file("fixture".to_utf8_buffer()) == OK, "write sample entry")
+	check(marker_pack.close_file() == OK and marker_pack.close() == OK, "close marker fixture")
+	var marker_target := dir.path_join("with-marker")
+	check(installs._extract_zip(marker_archive, marker_target, 7, true, "run.exe"), "empty compressed marker consumes no expanded budget")
+	check(FileAccess.file_exists(marker_target.path_join("Content/Keep.txt")), "empty file retained")
+	check(FileAccess.get_file_as_bytes(marker_target.path_join("Content/Keep.txt")).is_empty(), "marker remains empty")
 	var zip_dir := dir.path_join("overlay")
 	DirAccess.make_dir_recursive_absolute(zip_dir)
 	var keep := FileAccess.open(zip_dir.path_join("keep.txt"), FileAccess.WRITE)
@@ -372,6 +385,19 @@ func _install_safety(installs: Node, session: Node) -> void:
 	check(not installs._extract_zip(zip_path, zip_dir, 4), "oversize declared entry is refused")
 	check(FileAccess.get_file_as_string(zip_dir.path_join("keep.txt")) == "stay", "failed extract leaves the folder")
 	check(not FileAccess.file_exists(zip_dir.path_join("readme.txt")), "failed extract does not leave partial files")
+	var chunk_limit: int = installs.MAX_UNCOMPRESSED
+	var game_limit: int = installs.MAX_GAME_EXPANDED
+	check(installs.archive_size_error(chunk_limit, game_limit - chunk_limit, game_limit) == "", "ten separate 512 MiB files fit the game budget")
+	check(installs.archive_size_error(chunk_limit + 1, 0, game_limit).contains("512 MiB"), "a single oversized file still fails")
+	check(installs.archive_size_error(1, game_limit, game_limit).contains("direct download"), "the aggregate game limit explains how to continue")
+	check(installs.archive_size_error(1, chunk_limit, chunk_limit) != "", "mod overlay budget stays unchanged")
+	installs._free_override = 4
+	check(not installs._extract_zip(zip_path, zip_dir, 8), "insufficient unpack space fails before placement")
+	check(installs._archive_error.contains("Free up space"), "the player can act on the free space error")
+	installs._free_override = -1
+	check(not installs._extract_zip(zip_path, zip_dir, 8, true, ""), "a ZIP with no launch file cannot replace the previous game")
+	check(FileAccess.get_file_as_string(zip_dir.path_join("keep.txt")) == "stay", "missing launch file keeps the old game")
+	check(not DirAccess.dir_exists_absolute(zip_dir + ".partial"), "rejected files are discarded")
 	installs.uninstall(game)
 
 	session.invalidate_library()
@@ -561,16 +587,39 @@ func _sweep(installs: Node, session: Node, updates: Node, router: Node) -> void:
 	check(updates.packaged_update_block("/opt/blazium/games", "Linux") == "Update with your package manager", "a root-owned Linux install points at the package manager")
 	check(updates.update_quit_block(true, false).find("running") >= 0, "a running game delays the update quit")
 	check(updates.update_quit_block(false, false) == "", "an idle launcher can quit for an update")
-	check(installs.http_failure_text(0) == "The network is unreachable", "a lost connection is not download failed 0")
+	check(installs.http_failure_text(0).contains("firewall"), "a lost connection is not download failed 0")
 	check(installs.http_failure_text(401) == "Sign in again", "http 401 says to sign in")
-	check(installs.http_failure_text(403).find("own") >= 0, "http 403 names the license")
+	check(installs.http_failure_text(403).contains("fresh link") and not installs.http_failure_text(403).contains("no longer own"), "a forbidden link does not establish loss of ownership")
+	check(installs.http_failure_text(407).contains("proxy"), "proxy authentication has a next step")
+	check(installs.http_failure_text(429).contains("Wait"), "rate limits explain when to retry")
+	check(installs.http_failure_text(504).contains("timed out"), "gateway timeout has connection guidance")
+	check(installs.http_failure_text(503).contains("unavailable"), "service outage has wait guidance")
+	for code in [401, 403, 404, 407, 429, 451]:
+		check(not installs.retry_after({"code": code}, 0), "no immediate retry on denied download %s" % code)
+	check(installs.retry_after({"code": 0}, 1) and not installs.retry_after({"code": 0}, 2), "connection retry stays bounded")
 	check(installs.http_failure_text(404).find("removed") >= 0, "http 404 names the missing build")
+	check(installs.retry_wait_ms(0) == 200 and installs.retry_wait_ms(1) == 400 and installs.retry_wait_ms(8) == 2000, "retry delay doubles with a cap")
 	check(not installs.retry_after({"cancelled": true, "code": 0}, 0), "cancel stops retries")
 	check(installs.retry_after({"code": 500}, 0), "a failed download can retry")
 	check(not installs.retry_after({"code": 200}, 0), "a finished download does not retry")
 	check(installs.space_error_for(10, 50, "C:/Games").find("Not enough free space") >= 0, "a short disk is named")
 	check(installs.space_error_for(-1, 50, "C:/Games") == "", "unknown free space does not block")
 	check(installs.launch_failure_text("C:/Games/Sky.exe").find("Sky.exe") >= 0, "a failed launch names the file")
+	var boot := "Course517.exe"
+	var binary := "Course517/Binaries/Win64/Course517.exe"
+	var packaged := PackedStringArray([binary, boot])
+	check(installs.choose_launch_name(packaged, boot, "windows") == boot, "the exact root entry beats an earlier nested Unreal binary")
+	packaged.reverse()
+	check(installs.choose_launch_name(packaged, binary, "windows") == binary, "an explicit nested path beats an earlier root executable")
+	check(installs.choose_launch_name(packaged, "Course517\\Binaries\\Win64\\Course517.exe", "windows") == binary, "entry paths accept Windows separators")
+	check(installs.choose_launch_name(PackedStringArray(["dist/Game.exe"]), "Game.exe", "windows") == "dist/Game.exe", "a unique filename still works in a wrapper folder")
+	var ambiguous := PackedStringArray(["a/game.x86_64", "b/game.x86_64"])
+	check(installs.choose_launch_name(ambiguous, "game.x86_64", "linux") == "", "a missing exact entry cannot pick between two filename matches")
+	check(installs.choose_launch_name(ambiguous, "b/game.x86_64", "linux") == "b/game.x86_64", "Linux also honours an exact nested path")
+	check(installs.choose_launch_name(packaged, "", "windows") == boot, "an empty hint keeps the single root candidate")
+	check(installs.choose_launch_name(packaged, "Missing.exe", "windows") == boot, "a stale filename leaves the single root candidate usable")
+	check(installs.choose_launch_name(packaged, "old/Course517.exe", "windows") == "", "an obsolete path cannot pick an arbitrary duplicate")
+	check(installs.choose_launch_name(PackedStringArray(["a/Game.exe", "b/Game.exe", "c/Game.exe"]), "c/Game.exe", "windows") == "c/Game.exe", "an exact path can follow several filename matches")
 	check(installs.choose_launch_name(PackedStringArray(["readme.txt", "game.exe"]), "", "windows") == "game.exe", "a windows zip launches the exe")
 	check(installs.choose_launch_name(PackedStringArray(["game.x86_64", "readme.txt"]), "", "linux") == "game.x86_64", "a linux zip launches the x86_64 binary")
 	check(installs.should_mark_executable("linux", "game.x86_64") and not installs.should_mark_executable("windows", "game.exe"), "only the linux binary is marked executable")
@@ -739,3 +788,40 @@ func _sha(body: PackedByteArray) -> String:
 	ctx.start(HashingContext.HASH_SHA256)
 	ctx.update(body)
 	return ctx.finish().hex_encode()
+
+
+# Exercise the same size guard with real, small archives instead of allocating 512 MiB.
+func _archive_boundaries(installs: Node, dir: String) -> void:
+	var limit := 512
+	for sizes in [[511], [512], [513], [256, 255], [256, 256], [256, 257]]:
+		var total := 0
+		var name := "boundary-" + str(sizes.size()) + "-" + str(sizes[-1])
+		var folder := dir.path_join(name)
+		var target := folder.path_join("current")
+		check(DirAccess.make_dir_recursive_absolute(target) == OK, name + " target")
+		var keep := FileAccess.open(target.path_join("old.txt"), FileAccess.WRITE)
+		check(keep != null, name + " previous install")
+		if keep == null:
+			continue
+		keep.store_string("previous copy")
+		keep.close()
+		var archive := folder.path_join("payload.zip")
+		var zip := ZIPPacker.new()
+		check(zip.open(archive) == OK, name + " ZIP opens")
+		for n in sizes.size():
+			var size := int(sizes[n])
+			total += size
+			check(zip.start_file("content-" + str(n) + ".txt") == OK, name + " member opens")
+			check(zip.write_file("x".repeat(size).to_utf8_buffer()) == OK, name + " member writes")
+			check(zip.close_file() == OK, name + " member closes")
+		check(zip.close() == OK, name + " ZIP closes")
+		var result: bool = installs._extract_zip(archive, target, limit)
+		check(result == (total <= limit), name + " honors the combined size including exact fit")
+		check(not DirAccess.dir_exists_absolute(target + ".partial"), name + " no partial folder")
+		if total > limit:
+			check(FileAccess.get_file_as_string(target.path_join("old.txt")) == "previous copy", name + " preserves prior copy")
+			check(not FileAccess.file_exists(target.path_join("content-0.txt")), name + " no partial install")
+		else:
+			for n in sizes.size():
+				var member := target.path_join("content-" + str(n) + ".txt")
+				check(FileAccess.get_file_as_string(member) == "x".repeat(int(sizes[n])), name + " exact extracted bytes")

@@ -4,11 +4,18 @@ extends Node
 signal progress(game_uid: String, received: int, total: int)
 signal changed(game_uid: String)
 
+const LabPolicy := preload("res://scripts/lab_policy.gd")
 const CHANNELS := ["stable", "alpha", "beta", "dev", "custom"]
 const STALL_MS := 20000
 const OVERALL_MS := 30 * 60 * 1000
 const MAX_DOWNLOAD_BYTES := 32 * 1024 * 1024 * 1024
+# ZIPReader allocates an entire entry. Keep individual files and mod overlays
+# bounded, even when an ordinary game consists of many separate chunks.
 const MAX_UNCOMPRESSED := 512 * 1024 * 1024
+const MAX_GAME_EXPANDED := 5 * 1024 * 1024 * 1024
+const MAX_ZIP_DIRECTORY := 32 * 1024 * 1024
+const DIRECT_HINT := "If the game page offers a direct download, use it and unpack the ZIP manually. Otherwise, ask the creator for a split build."
+var _archive_error := ""
 const MODS_DIR := "mods"
 
 var _procs: Dictionary = {}
@@ -56,6 +63,14 @@ func _download(url: String, part: String, game_uid: String, _paint: bool) -> Dic
 			client.close()
 			return _download_fail(part, stop)
 		await get_tree().process_frame
+	# A filter may return an HTML page instead of a game. Reject HTTP errors
+	# before writing a body or displaying the response to the user.
+	var response := client.get_response_code() if client.has_response() else 0
+	if response < 200 or response >= 300:
+		file.close()
+		client.close()
+		_discard_part(part)
+		return {"code": response, "error": http_failure_text(response)}
 	var total := _content_length(client.get_response_headers())
 	if total > MAX_DOWNLOAD_BYTES:
 		file.close()
@@ -89,6 +104,10 @@ func _download(url: String, part: String, game_uid: String, _paint: bool) -> Dic
 		size = int(taken.get("size", size))
 		progress.emit(game_uid, size, total)
 		await get_tree().process_frame
+	if total > 0 and size != total:
+		file.close()
+		client.close()
+		return _download_fail(part, "The download stopped early. Check your connection and try again.")
 	return _finish_download(client, file, hasher, part, size)
 
 
@@ -272,16 +291,88 @@ func _install_painted(game_uid: String, file_uid: String) -> Dictionary:
 		_release_install(game_uid)
 		return prepared
 	var part := str(prepared.get("dest", "")) + ".part"
-	var fetched: Dictionary = {}
+	var fetched := await _lab_package(prepared, part)
+	if not fetched.is_empty():
+		var local := _store(prepared, fetched)
+		_release_install(game_uid)
+		return local
 	for attempt in 3:
 		fetched = await _download(str(prepared.get("url", "")), part, game_uid, true)
 		if bool(fetched.get("cancelled", false)) or not retry_after(fetched, attempt):
 			break
-		DirAccess.remove_absolute(part)
+		_discard_part(part)
 		await get_tree().create_timer(float(retry_wait_ms(attempt)) / 1000.0).timeout
+		if _cancelled(game_uid):
+			fetched = {"code": 0, "error": "Install cancelled", "cancelled": true}
+			break
 	var stored := _store(prepared, fetched)
 	_release_install(game_uid)
 	return stored
+
+
+# This runs only after _prepare has retrieved a fresh download authorization.
+# That endpoint also rechecks the scan result. Never execute a shared file or
+# pass a shared path into _store, which renames and removes staging files.
+# A miss or a corrupt source falls back to the normal verified download.
+func _lab_package(prepared: Dictionary, part: String) -> Dictionary:
+	var folder := LabPolicy.games_folder()
+	if folder.is_empty() or not bool(prepared.get("lab_eligible", false)) or bool(prepared.get("overlay", false)):
+		return {}
+	var want := checksum_hex(str(prepared.get("checksum", "")))
+	var game := str(prepared.get("game_uid", ""))
+	if want == "" or game == "" or not _path_in_game(game, part) or part != str(prepared.get("dest", "")) + ".part":
+		return {}
+	var dir := DirAccess.open(folder)
+	var name := want + ".pkg"
+	if dir == null or not dir.file_exists(name) or dir.is_link(name):
+		return {}
+	var source := FileAccess.open(folder.path_join(name), FileAccess.READ)
+	if source == null:
+		return {}
+	var total := source.get_length()
+	if total <= 0 or total > MAX_DOWNLOAD_BYTES:
+		source.close()
+		return {}
+	var warning := space_error_for(disk_free_bytes(part), total, part.get_base_dir())
+	if not warning.is_empty():
+		source.close()
+		return {"code": 0, "error": warning}
+	var file := FileAccess.open(part, FileAccess.WRITE)
+	if file == null:
+		source.close()
+		return {"code": 0, "error": write_failure(part)}
+	var hasher := HashingContext.new()
+	hasher.start(HashingContext.HASH_SHA256)
+	var size := 0
+	var error := ""
+	var frame_start := Time.get_ticks_msec()
+	while size < total:
+		if _cancelled(game):
+			error = "Install cancelled"
+			break
+		var chunk := source.get_buffer(mini(total - size, 1024 * 1024))
+		if chunk.is_empty():
+			break
+		var taken := _take_chunk(file, hasher, size, chunk)
+		if not bool(taken.get("ok", false)):
+			error = write_failure(part)
+			break
+		size = int(taken["size"])
+		progress.emit(game, size, total)
+		if Time.get_ticks_msec() - frame_start >= 10:
+			await get_tree().process_frame
+			frame_start = Time.get_ticks_msec()
+	source.close()
+	file.close()
+	if _cancelled(game):
+		error = "Install cancelled"
+	if error != "":
+		return _download_fail(part, error)
+	var digest := hasher.finish().hex_encode()
+	if size != total or digest != want:
+		_discard_part(part)
+		return {}
+	return {"code": 200, "sha256": digest, "size": size, "part": part}
 
 
 func _prepare(game_uid: String, file_uid: String) -> Dictionary:
@@ -290,15 +381,20 @@ func _prepare(game_uid: String, file_uid: String) -> Dictionary:
 	if not Session.may_play(game_uid):
 		return {"ok": false, "error": "You do not own this game"}
 	var listing := Session.files(game_uid)
+	var issue := listing_failure_text(listing)
+	if issue != "":
+		return {"ok": false, "error": issue}
 	if not file_in_listing(listing, file_uid):
 		return {"ok": false, "error": "That file is not part of this game"}
 	var link := Session.download(file_uid)
+	if not Session.ok(link):
+		return {"ok": false, "error": download_access_text(link)}
 	var linked_game := str(link.get("game_uid", ""))
 	if linked_game != "" and linked_game != game_uid:
 		return {"ok": false, "error": "That file is not part of this game"}
 	var url := str(link.get("url", ""))
 	if url.is_empty():
-		return {"ok": false, "error": Session.error_text(link) if link.has("error") else "No download url"}
+		return {"ok": false, "error": download_access_text(link)}
 	if not bool(parse_download_url(url).get("ok", false)):
 		return {"ok": false, "error": "Download URL must be https"}
 	var filename := install_basename(str(link.get("filename", file_uid)))
@@ -338,6 +434,7 @@ func _prepare(game_uid: String, file_uid: String) -> Dictionary:
 		"url": url,
 		"dest": dest,
 		"game_uid": game_uid,
+		"lab_eligible": linked_game == game_uid and row.get("downloadable", false) == true,
 		"checksum": str(link.get("checksum", "")),
 		"file_uid": file_uid,
 		"build_id": str(row.get("build_id", "")),
@@ -409,9 +506,9 @@ func _store(prepared: Dictionary, fetched: Dictionary) -> Dictionary:
 	var launch_sha := got
 	if _is_zip(dest):
 		var extract_dir := game_dir(game_uid).path_join("game")
-		if not _extract_zip(dest, extract_dir):
+		if not _extract_zip(dest, extract_dir, MAX_GAME_EXPANDED, true, str(prepared.get("entry", ""))):
 			DirAccess.remove_absolute(dest)
-			return {"ok": false, "error": "Could not extract the game"}
+			return {"ok": false, "error": _archive_error if _archive_error != "" else "Could not extract the game. Check free space and try again."}
 		var chosen := choose_launch_name(_extracted, str(prepared.get("entry", "")), os_name())
 		if chosen == "":
 			return {"ok": false, "error": "The archive has no launch file"}
@@ -499,7 +596,12 @@ func browser_url(game_uid: String) -> String:
 
 
 func pick_file(game_uid: String, channel: String) -> String:
-	var body := Session.files(game_uid)
+	return pick_listed_file(Session.files(game_uid), channel)
+
+
+func pick_listed_file(body: Dictionary, channel: String) -> String:
+	if listing_failure_text(body) != "":
+		return ""
 	var chosen := resolve_channel(channel, str(body.get("channel", "")))
 	if chosen.is_empty():
 		return ""
@@ -759,10 +861,20 @@ func _zip_entry_ok(name: String) -> bool:
 	return rel != ""
 
 
-func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOMPRESSED, replace_dir: bool = true) -> bool:
+func archive_size_error(file_bytes: int, already_planned: int, budget: int) -> String:
+	if file_bytes < 0 or file_bytes > MAX_UNCOMPRESSED:
+		return "A file in this game exceeds the 512 MiB per-file limit. " + DIRECT_HINT
+	if already_planned > budget - file_bytes:
+		return "The unpacked game exceeds the %s limit. " % String.humanize_size(budget) + DIRECT_HINT
+	return ""
+
+
+func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOMPRESSED, replace_dir: bool = true, launch_entry: Variant = null) -> bool:
+	_archive_error = ""
 	_extracted = PackedStringArray()
 	var declared := zip_declared_sizes(zip_path)
 	if not bool(declared.get("ok", false)):
+		_archive_error = "This ZIP format cannot be installed by the Launcher. " + DIRECT_HINT
 		return false
 	var planned: Array = []
 	var total := 0
@@ -773,10 +885,21 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 		if rel.ends_with("/") or not _zip_entry_ok(rel):
 			continue
 		var declared_size := int(entry.get("size", -1))
-		if declared_size < 0 or declared_size > max_bytes or total + declared_size > max_bytes:
+		_archive_error = archive_size_error(declared_size, total, max_bytes)
+		if not _archive_error.is_empty():
 			return false
 		total += declared_size
 		planned.append({"name": rel, "size": declared_size})
+	if planned.is_empty():
+		_archive_error = "The archive has no files to install."
+		return false
+	var remaining := disk_free_bytes(dest_dir)
+	if total > MAX_UNCOMPRESSED and remaining < 0:
+		_archive_error = "Could not confirm free space for this large game. " + DIRECT_HINT
+		return false
+	if remaining >= 0 and remaining < total:
+		_archive_error = "Unpacking needs %s. Only %s is free. Free up space and retry." % [String.humanize_size(total), String.humanize_size(remaining)]
+		return false
 	var temp := dest_dir + ".partial"
 	_remove_dir(temp)
 	var reader := ZIPReader.new()
@@ -796,7 +919,7 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 			failed = true
 			break
 		DirAccess.make_dir_recursive_absolute(out.get_base_dir())
-		var bytes: PackedByteArray = reader.read_file(rel)
+		var bytes := PackedByteArray() if declared_size == 0 else reader.read_file(rel)
 		if bytes.size() != declared_size or uncompressed + bytes.size() > max_bytes:
 			failed = true
 			break
@@ -814,8 +937,16 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 			break
 		_extracted.append(rel)
 	reader.close()
+	if not failed and launch_entry != null and choose_launch_name(_extracted, str(launch_entry), os_name()) == "":
+		_archive_error = "The archive has no launch file."
+		failed = true
+	# No swap or overlay write is safe after even one partial file.
+	if failed:
+		_remove_dir(temp)
+		_extracted = PackedStringArray()
+		return false
 	var placed := _swap_dir(temp, dest_dir) if replace_dir else _merge_into(temp, dest_dir)
-	if failed or not placed:
+	if not placed:
 		_remove_dir(temp)
 		_extracted = PackedStringArray()
 		return false
@@ -900,9 +1031,9 @@ func retry_after(fetched: Dictionary, attempt: int) -> bool:
 	if bool(fetched.get("cancelled", false)):
 		return false
 	var code := int(fetched.get("code", 0))
-	if code >= 200 and code < 300:
-		return false
-	return attempt < 2
+	# A new authorization, a proxy change or the end of a rate limit needs
+	# user action or time. Do not hammer the same signed URL.
+	return attempt < 2 and (code == 0 or code == 408 or (code >= 500 and code < 600))
 
 
 func install_in_progress(game_uid: String = "") -> bool:
@@ -935,23 +1066,62 @@ func uninstall_prompt(name: String, running: bool) -> String:
 	return text
 
 
+func listing_failure_text(listing: Dictionary) -> String:
+	if Session.ok(listing) and listing.get("files") is Array:
+		return ""
+	return _request_advice(listing, "Could not load the list of game files. Check your connection and try again. If this continues, ask IT to check access to Blazium Games.")
+
+
+func download_access_text(link: Dictionary) -> String:
+	return _request_advice(link, "Could not get a download link. Check your connection and your library, then try again.")
+
+
+# The host can include temporary links or raw transport errors. Use the
+# response to choose guidance without putting those details on screen.
+func _request_advice(result: Dictionary, fallback: String) -> String:
+	var status := str(result.get("http_status", result.get("status", "")))
+	if status.is_valid_int() and status.to_int() >= 400 and status.to_int() <= 599:
+		return http_failure_text(status.to_int())
+	var problem := Session.error_text(result).to_lower()
+	if problem.contains("proxy"):
+		return "A proxy interrupted the download request. Ask IT to check proxy access for Blazium Games."
+	if problem.contains("certificate") or problem.contains("tls"):
+		return "Could not verify the secure connection. Check the computer clock and ask IT to check the certificate."
+	if problem.contains("timed out") or problem.contains("timeout"):
+		return http_failure_text(408)
+	if problem.contains("still scanning") or problem.contains("scan pending"):
+		return "The file is still being checked. Wait for the scan to finish and try again."
+	return fallback
+
+
 func http_failure_text(code: int) -> String:
-	if code == 0:
-		return "The network is unreachable"
-	if code == 401:
-		return "Sign in again"
-	if code == 403:
-		return "You no longer own this game"
-	if code == 404 or code == 410:
-		return "This build was removed"
-	return "Download failed (%s)" % code
+	match code:
+		0:
+			return "Could not reach the download server. Check your connection and try again. On a managed network, ask IT to check the proxy and firewall."
+		401:
+			return "Sign in again"
+		403:
+			return "Download denied (403). Try again for a fresh link. If it still fails, check your library and ask IT to check download access."
+		404, 410:
+			return "This build could not be found. It may have been removed. Return to the library and check for an update."
+		407:
+			return "The network proxy requires authentication (407). Ask IT to configure proxy access for Blazium Games."
+		408, 504:
+			return "The download timed out. Check your connection and try again. If it keeps timing out, ask IT to check network access."
+		429:
+			return "Too many downloads (429). Wait a few minutes before trying again on this network."
+		451:
+			return "This file is unavailable on this network (451). Contact your network administrator."
+	if code >= 500 and code < 600:
+		return "The download service is unavailable (%s). Wait a few minutes and try again." % code
+	return "Could not download this file (%s). Return to your library and try again." % code
 
 
 func _stop_reason(game_uid: String, started: int, last: int, now: int, gave_up: bool) -> String:
 	if _cancelled(game_uid):
 		return "Install cancelled"
 	if gave_up or download_stalled(started, last, now, STALL_MS, OVERALL_MS):
-		return "Download timed out"
+		return http_failure_text(408)
 	return ""
 
 
@@ -963,8 +1133,22 @@ func space_error_for(free_bytes: int, need: int, folder: String) -> String:
 	return "Not enough free space in %s" % folder
 
 
-func disk_free_bytes(_path: String) -> int:
-	return _free_override
+func disk_free_bytes(path: String) -> int:
+	if _free_override >= 0:
+		return _free_override
+	var folder := path.get_base_dir()
+	while folder != "":
+		var dir := DirAccess.open(folder)
+		if dir != null:
+			if not dir.has_method("get_space_left"):
+				return -1
+			var available := int(dir.call("get_space_left"))
+			return available if available > 0 else -1
+		var parent := folder.get_base_dir()
+		if parent == folder:
+			break
+		folder = parent
+	return -1
 
 
 func write_failure(path: String) -> String:
@@ -992,10 +1176,21 @@ func mark_executable(path: String, host_os: String) -> void:
 func choose_launch_name(paths: PackedStringArray, hint: String, host_os: String) -> String:
 	var wanted := hint.replace("\\", "/").strip_edges()
 	if wanted != "":
+		# Unreal can ship a root launcher and a nested binary with the same name.
+		# Inspect all paths before falling back to a filename from a wrapper folder.
+		var fallback := ""
+		var ambiguous := false
 		for rel in paths:
 			var clean := str(rel).replace("\\", "/")
-			if clean == wanted or clean.get_file() == wanted.get_file():
+			if clean == wanted:
 				return clean
+			if clean.get_file() == wanted.get_file():
+				ambiguous = ambiguous or fallback != ""
+				fallback = clean
+		if ambiguous:
+			return ""
+		if fallback != "":
+			return fallback
 	var matches: Array = []
 	for rel in paths:
 		var clean := str(rel).replace("\\", "/")
@@ -1045,6 +1240,14 @@ func channel_missing_text(channel: String, rows: Variant, host_os: String) -> St
 
 
 func _is_zip(path: String) -> bool:
+	# Preserve plain payloads even when a creator used a .zip suffix. A ZIP
+	# signature with unsupported metadata must never be treated as launchable.
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file != null:
+		var signature := file.get_32() if file.get_length() >= 4 else 0
+		file.close()
+		if signature == 0x04034b50 or signature == 0x06054b50:
+			return true
 	return bool(zip_declared_sizes(path).get("ok", false))
 
 
@@ -1312,7 +1515,7 @@ func zip_declared_sizes(path: String) -> Dictionary:
 		return {"ok": false}
 	var cd_size := _u32(tail, eocd + 12)
 	var cd_off := _u32(tail, eocd + 16)
-	if cd_size < 0 or cd_off < 0 or cd_off + cd_size > length:
+	if cd_size < 0 or cd_size > MAX_ZIP_DIRECTORY or cd_off < 0 or cd_off == 0xFFFFFFFF or cd_off + cd_size > length:
 		file.close()
 		return {"ok": false}
 	file.seek(cd_off)
@@ -1334,8 +1537,12 @@ func zip_declared_sizes(path: String) -> Dictionary:
 		if uncompressed == 0xFFFFFFFF or compressed == 0xFFFFFFFF:
 			return {"ok": false}
 		var name := cd.slice(pos + 46, pos + 46 + name_len).get_string_from_utf8()
-		if not name.ends_with("/") and uncompressed == 0 and compressed > 0:
-			return {"ok": false}
+		if not name.ends_with("/") and uncompressed == 0:
+			# A valid empty deflate stream can occupy several bytes. Its CRC
+			# is zero. No data is ever expanded for an empty marker file.
+			var method := _u16(cd, pos + 10)
+			if _u32(cd, pos + 16) != 0 or not ((method == 0 and compressed == 0) or (method == 8 and compressed > 0)):
+				return {"ok": false}
 		entries.append({"name": name, "size": uncompressed})
 		pos = next
 	return {"ok": true, "entries": entries}

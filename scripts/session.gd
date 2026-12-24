@@ -6,6 +6,8 @@ signal login_state_changed(state: int, error: String)
 signal authenticated
 signal signed_out
 
+const LabPolicy := preload("res://scripts/lab_policy.gd")
+
 const LIBRARY_TTL_SEC := 30 * 24 * 60 * 60
 const TOP_UP_MIN_CENTS := 500
 const TOP_UP_CAP_CENTS := 50000
@@ -54,17 +56,48 @@ var _preview: Object = null
 func _ready() -> void:
 	if OS.get_cmdline_user_args().has("--ui-preview"):
 		enable_ui_preview()
+	var shared := LabPolicy.shared_computer()
+	if shared:
+		forget_library_cache()
 	var host := _host()
 	if host == null:
 		return
+	# On a shared computer a kept session is ended before the sign-in signals are connected, so the
+	# previous person's account never reaches the pages, chat or tools.
+	if shared:
+		resume_kept_session(host, true)
 	if host.has_signal("login_url_ready"):
 		host.login_url_ready.connect(_on_login_url)
 	if host.has_signal("login_state_changed"):
 		host.login_state_changed.connect(_on_login_state)
 	# A session kept by an earlier run signs the person straight back in.
-	if host.has_method("restore_session"):
-		if bool(host.restore_session()):
-			call_deferred("_validate_restored")
+	if not shared and resume_kept_session(host, false) == "restored":
+		call_deferred("_validate_restored")
+
+
+## What happens to a session kept by an earlier run. Normally it signs the person straight back in
+## ("restored"). On a shared computer it is ended and deleted instead ("ended"); "none" when there was none.
+func resume_kept_session(host: Object, shared: bool) -> String:
+	if host == null or not host.has_method("restore_session"):
+		return "none"
+	if not bool(host.restore_session()):
+		return "none"
+	if not shared:
+		return "restored"
+	if host.has_method("logout"):
+		host.logout()
+	profile = {}
+	return "ended"
+
+
+## Shared computer: whoever closes the launcher is signed out, so the next person starts at sign-in.
+## A crash or a forced quit skips this; the next start ends the kept session instead (resume_kept_session).
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST and LabPolicy.shared_computer() and not ui_preview:
+		var host := _host()
+		if host != null and host.has_method("is_authenticated") and bool(host.is_authenticated()) and host.has_method("logout"):
+			host.logout()
+		forget_library_cache()
 
 
 ## Test seam: when a test calls use_host_for_tests, that object (or null for "no host") replaces the engine
@@ -251,19 +284,26 @@ func price_is_free(body: Dictionary) -> bool:
 	if not ok(body):
 		return false
 	var price: Variant = _find_price(body)
-	return price != null and int(price) == 0
+	return _zero_price(price)
+
+
+func _zero_price(price: Variant) -> bool:
+	if price is int or price is float:
+		return price == 0
+	return price is String and price == "0"
 
 
 func _find_price(node: Variant) -> Variant:
 	if not (node is Dictionary):
 		return null
-	if node.has("price_cents") and node["price_cents"] != null:
-		return node["price_cents"]
+	# The outer response and the asset may be from different revisions. A stale
+	# zero must not override a paid listing, in either order.
+	var price: Variant = node.get("price_cents")
 	for nest in ["asset", "game", "overview", "data"]:
 		var inner: Variant = _find_price(node.get(nest))
-		if inner != null:
-			return inner
-	return null
+		if inner != null and (price == null or not _zero_price(inner)):
+			price = inner
+	return price
 
 
 ## A free game needs no library entry to install or play; the service lets any signed-in player
@@ -277,6 +317,18 @@ func may_play(game_uid: String) -> bool:
 		_free_games[game_uid] = true
 		return true
 	return false
+
+
+## Take one fresh snapshot before drawing a play or install action. A past
+## free result in the install cache is not a current offer.
+func play_options(game_uid: String) -> Dictionary:
+	if owns(game_uid):
+		return {"play": true, "buy": false}
+	var body := overview(game_uid)
+	var free := price_is_free(body)
+	if free:
+		_free_games[game_uid] = true
+	return {"play": free, "buy": not free and can_show_purchase(body), "overview": body}
 
 
 func invalidate_library() -> void:
@@ -299,8 +351,25 @@ func library_cache_current(saved_at: int, now: int) -> bool:
 	return saved_at > 0 and now >= saved_at and now - saved_at <= LIBRARY_TTL_SEC
 
 
+var _library_cache_for_tests: String = ""
+
+
 func library_cache_path() -> String:
+	if _library_cache_for_tests != "":
+		return _library_cache_for_tests
 	return OS.get_user_data_dir().path_join("library_cache.json")
+
+
+## Test seam: keeps the library cache at another path so a test never touches the real one.
+func use_library_cache_for_tests(path: String) -> void:
+	_library_cache_for_tests = path
+
+
+## Deletes the saved copy of the library. Used on a shared computer, where it is never kept.
+func forget_library_cache() -> void:
+	var path := library_cache_path()
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
 
 
 func files(game_uid: String) -> Dictionary:
@@ -319,7 +388,10 @@ func wallet() -> Dictionary:
 	return payload(call_host("get_wallet"))
 
 
-func quote(game_uid: String, kind: String, amount_cents: int) -> Dictionary:
+func quote(game_uid: String, kind: String, amount_cents: int, current: Dictionary = {}) -> Dictionary:
+	var problem := payment_error(overview(game_uid) if current.is_empty() else current)
+	if not problem.is_empty():
+		return {"error": problem}
 	if ui_preview and _preview != null:
 		var cents := amount_cents if amount_cents > 0 else int(_preview.price(game_uid))
 		return {"price_cents": cents, "total_cents": cents}
@@ -327,6 +399,10 @@ func quote(game_uid: String, kind: String, amount_cents: int) -> Dictionary:
 
 
 func purchase(game_uid: String, kind: String, amount_cents: int, confirm_total: int, idem: String) -> Dictionary:
+	# The project may have changed since the player opened checkout.
+	var problem := payment_error(overview(game_uid))
+	if not problem.is_empty():
+		return {"error": problem}
 	var result := payload(call_host("purchase_game", [game_uid, kind, amount_cents, confirm_total, idem]))
 	invalidate_library()
 	return result
@@ -484,7 +560,10 @@ func _find_text(node: Variant, keys: Array) -> Variant:
 func overview(game_uid: String) -> Dictionary:
 	if ui_preview and _preview != null:
 		return _preview.overview(game_uid)
-	return payload(call_host("get_game_overview", [owner_segment(game_uid), game_uid]))
+	var body := payload(call_host("get_game_overview", [owner_segment(game_uid), game_uid]))
+	if not price_is_free(body):
+		_free_games.erase(game_uid)
+	return body
 
 
 func changelog(game_uid: String) -> Dictionary:
@@ -575,8 +654,27 @@ func card_top_up_cents(total_cents: int, balance_cents: int, cap_cents: int = TO
 	return need
 
 
+## The service supplies this capability. Never infer it from the account,
+## owner or price. A stale enabled wrapper cannot undo a nested restriction.
+func payments_disabled(body: Dictionary) -> bool:
+	if body.get("payments_disabled", false):
+		return true
+	for nest in ["asset", "game", "overview", "data"]:
+		if body.get(nest) is Dictionary and payments_disabled(body[nest]):
+			return true
+	return false
+
+
 func can_show_purchase(overview: Dictionary) -> bool:
-	return ok(overview)
+	return payment_error(overview).is_empty()
+
+
+func payment_error(body: Dictionary) -> String:
+	if not ok(body):
+		return "Could not load this game."
+	if payments_disabled(body):
+		return "Payments are unavailable for this game."
+	return ""
 
 
 func purchase_confirm_text(total_cents: int, detail: String) -> String:
@@ -596,7 +694,8 @@ func _remember_library(body: Dictionary, live: bool) -> void:
 	_library_fresh = true
 	_library_live = live
 	_index_owners(body)
-	if live:
+	# A shared computer never writes the library to disk, so the next person cannot read it offline.
+	if live and not LabPolicy.shared_computer():
 		_write_library_cache(body, int(Time.get_unix_time_from_system()))
 
 
@@ -634,7 +733,7 @@ func _write_library_cache(body: Dictionary, saved_at: int) -> void:
 
 func _read_library_cache() -> Dictionary:
 	var path := library_cache_path()
-	if not FileAccess.file_exists(path):
+	if LabPolicy.shared_computer() or not FileAccess.file_exists(path):
 		return {}
 	var parsed = JSON.parse_string(FileAccess.get_file_as_string(path))
 	if not (parsed is Dictionary):
@@ -779,8 +878,30 @@ func sign_out() -> void:
 	_friends_loaded = false
 	_friend_names = {}
 	invalidate_library()
+	if LabPolicy.shared_computer():
+		forget_account_memory()
 	signed_out.emit()
 	login_state_changed.emit(0, "")
+
+
+## Shared computer: drops everything the last account left in memory or on disk here, so nothing about
+## it is shown to, or reused for, the next person. The game list and pictures are public and stay.
+func forget_account_memory() -> void:
+	# These display caches can also contain titles and owners from a private library.
+	_titles = {}
+	_owners = {}
+	_library = {}
+	_library_fresh = false
+	_library_live = false
+	_library_saved_at = 0
+	_free_games = {}
+	_purchase_keys = {}
+	_purchase_flight = {}
+	_friend_names = {}
+	_friends_loaded = false
+	_friends_fetched_ms = 0
+	pending_uri = ""
+	forget_library_cache()
 
 
 ## What the person or an agent may see about the session. The token never appears here.

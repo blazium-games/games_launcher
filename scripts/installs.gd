@@ -1176,10 +1176,21 @@ func mark_executable(path: String, host_os: String) -> void:
 func choose_launch_name(paths: PackedStringArray, hint: String, host_os: String) -> String:
 	var wanted := hint.replace("\\", "/").strip_edges()
 	if wanted != "":
+		# Unreal can ship a root launcher and a nested binary with the same name.
+		# Inspect all paths before falling back to a filename from a wrapper folder.
+		var fallback := ""
+		var ambiguous := false
 		for rel in paths:
 			var clean := str(rel).replace("\\", "/")
-			if clean == wanted or clean.get_file() == wanted.get_file():
+			if clean == wanted:
 				return clean
+			if clean.get_file() == wanted.get_file():
+				ambiguous = ambiguous or fallback != ""
+				fallback = clean
+		if ambiguous:
+			return ""
+		if fallback != "":
+			return fallback
 	var matches: Array = []
 	for rel in paths:
 		var clean := str(rel).replace("\\", "/")

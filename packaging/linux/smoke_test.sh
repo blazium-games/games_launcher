@@ -24,6 +24,25 @@ dpkg -i "$deb" >/dev/null 2>&1 || fail "reinstall"
 [ -x /opt/blazium/games/BlaziumLauncher ] || fail "launcher lost after upgrade"
 [ -x /opt/blazium/bin/blazium-cli ] || fail "cli lost after upgrade"
 
+# An upgrade replaces an older shared blazium-cli, also while it runs, but not the one that BlaziumHub owns.
+shared=/opt/blazium/bin/blazium-cli
+cp "$(command -v sleep)" "$shared"
+"$shared" 60 &
+running=$!
+sleep 1
+dpkg -i "$deb" >/dev/null 2>&1 || fail "upgrade while the old cli runs"
+kill "$running" 2>/dev/null || true
+cmp -s /opt/blazium/games/blazium-cli "$shared" || fail "old shared cli kept after upgrade"
+[ ! -e /opt/blazium/bin/.blazium-cli.new ] || fail "temporary cli left behind"
+mkdir -p /opt/blazium/engine
+printf '#!/bin/sh\n' > /opt/blazium/engine/blazium-hub
+chmod 755 /opt/blazium/engine/blazium-hub
+echo hub > "$shared"
+chmod 755 "$shared"
+dpkg -i "$deb" >/dev/null 2>&1 || fail "upgrade next to BlaziumHub"
+[ "$(cat "$shared")" = hub ] || fail "replaced the cli of BlaziumHub"
+rm -rf /opt/blazium/engine
+
 dpkg -r blazium-games >/dev/null 2>&1 || fail "remove"
 [ ! -e /opt/blazium/games ] || fail "launcher folder left behind"
 [ ! -e /opt/blazium/bin/chauffeur ] || fail "chauffeur left behind"

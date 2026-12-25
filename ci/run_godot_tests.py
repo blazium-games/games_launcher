@@ -25,6 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "ci" / "templates.lock.json"
 PIN = ROOT / "ci" / "templates_pin.py"
+CHECK_PACK = ROOT / "ci" / "check_pack.py"
 REPO = "blazium-games/games_module"
 PLATFORM_ASSETS = {
     "Windows": (
@@ -140,6 +141,23 @@ def _isolated_env(home: Path) -> dict[str, str]:
     return env
 
 
+def _exported_pack_is_complete(binary: Path) -> bool:
+    """Export the pack and check that every file the launcher loads is in it. Needs no template."""
+    print("Exporting the pack")
+    with tempfile.TemporaryDirectory(prefix="blazium-launcher-pack-") as tmp:
+        pack = Path(tmp) / "launcher.pck"
+        subprocess.run(
+            [str(binary), "--headless", "--path", str(ROOT), "--export-pack", "Linux", str(pack)],
+            cwd=ROOT,
+            env=_isolated_env(Path(tmp)),
+            check=False,
+        )
+        if not pack.is_file():
+            print("the pack was not exported", file=sys.stderr)
+            return False
+        return subprocess.run([sys.executable, str(CHECK_PACK), str(pack)], check=False).returncode == 0
+
+
 def main() -> int:
     binary = _editor_binary()
     print(f"Editor: {binary}")
@@ -156,6 +174,8 @@ def main() -> int:
         if proc.returncode != 0:
             print(f"{script} failed with exit {proc.returncode}", file=sys.stderr)
             failed = True
+    if not _exported_pack_is_complete(binary):
+        failed = True
     return 1 if failed else 0
 
 

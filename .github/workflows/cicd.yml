@@ -216,6 +216,7 @@ jobs:
             --editor '${{ matrix.editor }}' --template '${{ matrix.template }}' --template-alt '${{ matrix.template_alt }}' \
             --preset '${{ matrix.preset }}' --out '${{ matrix.out }}'
           test -f "${{ matrix.out }}"
+          "$PY" ci/check_pack.py '${{ matrix.out }}'
 
       # Start the exported launcher the way a user's machine does. This is what was missing
       # when 0.2.1 shipped a launcher that exited with "Cannot open file res://scenes/boot.tscn".

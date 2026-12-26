@@ -34,6 +34,7 @@ func _ready() -> void:
 
 
 func _open() -> void:
-	if OS.get_cmdline_user_args().has("--hold-boot"):
+	# The quiet start of the installer only writes the remote file, so no window and no update check.
+	if OS.get_cmdline_user_args().has("--hold-boot") or LauncherRemote.ensure_only:
 		return
 	get_tree().change_scene_to_file("res://scenes/main.tscn")

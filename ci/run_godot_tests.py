@@ -48,6 +48,7 @@ SCRIPTS = [
     "res://tests/player_mcp.gd",
     "res://tests/chat_persistence.gd",
     "res://tests/cli_tools.gd",
+    "res://tests/cli_process.gd",
     "res://tests/local_bearer.gd",
     "res://tests/single_instance_port.gd",
     "res://tests/user_flows.gd",

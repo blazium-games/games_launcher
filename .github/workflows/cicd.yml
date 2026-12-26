@@ -234,14 +234,9 @@ jobs:
             echo "The exported launcher started and exited cleanly."
           else
             code=$?
-            if [ "${code}" -ge 128 ]; then
-              # A crash of the engine itself on the runner (no GPU or display libraries) says
-              # nothing about the pack. The broken pack exits with 1.
-              echo "::warning::The exported launcher crashed on this runner (exit ${code}); the pack could not be checked here."
-            else
-              echo "The exported launcher failed to start (exit ${code}). Its scenes are probably missing from the pack." >&2
-              exit 1
-            fi
+            # 128 and more is a crash. Exit 1 usually means that scenes are missing from the pack.
+            echo "::error::The exported launcher failed to start (exit ${code})."
+            exit 1
           fi
 
       - name: The exported launcher refuses foreign content

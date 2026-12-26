@@ -7,6 +7,20 @@ const LabPolicy := preload("res://scripts/lab_policy.gd")
 var _failed := false
 
 
+class FakeHost:
+	extends RefCounted
+	var restricted: Variant = false
+
+	func is_authenticated() -> bool:
+		return true
+
+	func get_user_settings() -> Dictionary:
+		return {"success": true, "data": {"telemetry_restricted": restricted}}
+
+	func get_profile() -> Dictionary:
+		return {"success": true, "data": {"username": "student"}}
+
+
 func _init() -> void:
 	call_deferred("_run")
 
@@ -76,6 +90,34 @@ func _run() -> void:
 	LabPolicy.use_for_tests({})
 	check(not CrashChoice.allowed(), "a policy of the administrator removes the yes at the next start")
 
+	# A student account without a confirmation of age. The host turns the answer of the service into this.
+	var session := root.get_node("Session")
+	var host := FakeHost.new()
+	session.use_host_for_tests(host)
+	CrashChoice.choose(true)
+	_write(dump)
+	host.restricted = true
+	session._on_login_state(4, "")
+	check(not CrashChoice.allowed() and not ProjectSettings.get_setting(CrashChoice.ENABLED), "a restricted account sends no crash reports")
+	check(not FileAccess.file_exists(dump), "the crash file that waits is deleted at once")
+	CrashChoice.choose(true)
+	check(not CrashChoice.allowed(), "a restricted account takes no yes")
+	main._show("profile", {})
+	var off: CheckBox = _find(main, "CrashReports")
+	var why: Label = _find(main, "CrashReportsHint")
+	check(off.disabled and not off.button_pressed and why.visible and why.text == CrashChoice.RESTRICTED, "the page says why")
+	for unclear: Variant in [null, "false", 0]:
+		host.restricted = unclear
+		session._validate_restored()
+		check(CrashChoice.restricted(), "without a clear answer the last one stays")
+	session.sign_out()
+	check(CrashChoice.restricted(), "signing out does not turn reports on")
+	host.restricted = false
+	session._on_login_state(4, "")
+	check(not CrashChoice.restricted() and CrashChoice.allowed(), "the person's own yes is back for an unrestricted account")
+	CrashChoice.choose(false)
+
+	session.use_host_for_tests(null)
 	LabPolicy.reset_for_tests()
 	CrashChoice.use_for_tests("")
 	print("crash_choice: %s" % ("failed" if _failed else "ok"))

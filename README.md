@@ -41,7 +41,7 @@ It also:
 - opens `blazium://install/<game>`, `blazium://game/<game>` and `blazium://buy/<game>` links from the store;
 - signs you in through your browser, with a link you can open on any device if the browser doesn't start;
 - can install and update the `blazium-cli` command line tool for you from the Profile page;
-- opens the Blazium crash reporter after a crash if you turned that on, so you can choose to send a report. It is off until you select it on the sign-in page or on your profile.
+- opens the Blazium crash reporter after a crash if you turned that on, so you can choose to send a report. It is off until you select it on the sign-in page or on your profile. It stays off for a student account while its class has no confirmation that the student is 18 or older.
 
 ## Install
 

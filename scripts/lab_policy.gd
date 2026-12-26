@@ -20,8 +20,7 @@ extends RefCounted
 ## is left off and named in "problems". Only the administrator should be able to change the file; see
 ## docs/lab-policy.md for the folder permissions.
 ##
-## Everything here is pure: it reads a path or a ConfigFile and answers questions about a Dictionary of
-## options. Nothing in this script changes launcher state.
+## Players may also opt in to shared mode before signing in. This never writes the administrator file.
 
 const SECTION := "lab"
 const WINDOWS_PATH := "C:/ProgramData/Blazium Games/Launcher/lab.cfg"
@@ -48,6 +47,9 @@ const CHAT_TOOLS := ["open_chat", "send_message", "invite", "join_channel"]
 ## The policy the running launcher uses, read once. Tests replace it with use_for_tests.
 static var _active: Dictionary = {}
 static var _loaded: bool = false
+static var _choice_path := ""
+static var _personal_shared := false
+static var _choice_failed := false
 
 
 ## The fixed file for an operating system, or "" where the launcher reads no policy.
@@ -146,12 +148,13 @@ static func active() -> Dictionary:
 		for problem in read["problems"]:
 			push_warning("Launcher policy %s: %s" % [read["path"], problem])
 		_active = read["options"]
+		_load_choice(OS.get_user_data_dir().path_join("shared-computer"))
 		_loaded = true
 	return _active
 
 
 ## Test seam: the running launcher uses these options until reset_for_tests. Missing keys are off.
-static func use_for_tests(options: Dictionary) -> void:
+static func use_for_tests(options: Dictionary, choice_path: String = "") -> void:
 	var merged := defaults()
 	for key in KEYS:
 		if options.has(key):
@@ -159,11 +162,13 @@ static func use_for_tests(options: Dictionary) -> void:
 	if valid_folder(str(options.get("games_folder", "")), OS.get_name()):
 		merged["games_folder"] = str(options["games_folder"])
 	_active = merged
+	_load_choice(choice_path)
 	_loaded = true
 
 
 static func reset_for_tests() -> void:
 	_active = {}
+	_load_choice("")
 	_loaded = false
 
 
@@ -171,8 +176,43 @@ static func on(options: Dictionary, key: String) -> bool:
 	return bool(options.get(key, false))
 
 
-static func shared_computer() -> bool:
+static func shared_by_admin() -> bool:
 	return on(active(), "shared_computer")
+
+
+static func shared_computer() -> bool:
+	return shared_by_admin() or _personal_shared
+
+
+## An empty directory records the choice before the first sign-in. It survives a forced quit.
+## It contains no account details. Disabling the choice can only remove an empty directory.
+static func _load_choice(path: String) -> void:
+	_choice_path = path
+	_choice_failed = false
+	_personal_shared = not path.is_empty() and DirAccess.dir_exists_absolute(path)
+
+
+## A failed opt-in must also block sign-in from other entry points until the player retries.
+static func choice_failed() -> bool:
+	return _choice_failed
+
+
+static func set_shared_choice(enabled: bool) -> bool:
+	if shared_by_admin():
+		return enabled
+	_choice_failed = enabled
+	if _choice_path.is_empty():
+		return false
+	var saved := DirAccess.dir_exists_absolute(_choice_path)
+	if enabled and not saved:
+		if DirAccess.make_dir_absolute(_choice_path) != OK:
+			return false
+	elif not enabled and saved:
+		if DirAccess.remove_absolute(_choice_path) != OK:
+			return false
+	_personal_shared = enabled
+	_choice_failed = false
+	return true
 
 
 static func updates_disabled() -> bool:

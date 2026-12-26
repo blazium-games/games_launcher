@@ -65,7 +65,13 @@ const REQUIRED := {
 
 
 func _ready() -> void:
+	Session.signed_out.connect(_on_signed_out)
 	call_deferred("_register")
+
+
+func _on_signed_out() -> void:
+	# Both public status tools return this field. It can name a purchase or a friend.
+	last_action = {}
 
 
 func _register() -> void:
@@ -95,6 +101,8 @@ func tool_names() -> PackedStringArray:
 func _sign_in(open_browser: bool) -> Dictionary:
 	if Session.is_authenticated():
 		return {"ok": true, "signed_in": true, "session": Session.status()}
+	if LabPolicy.choice_failed():
+		return {"ok": false, "error": "Could not save the shared computer setting. Retry on the launcher sign-in screen."}
 	var waiting_on_person: bool = Session.login_url != "" and Session.login_error == "" and Session.login_state in [1, 2, 3]
 	if not waiting_on_person:
 		Session.start_login(open_browser)

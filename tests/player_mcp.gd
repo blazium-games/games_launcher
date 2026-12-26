@@ -1,6 +1,8 @@
 extends SceneTree
 ## The launcher's own MCP tools. Offline: nothing here signs in or reaches the service.
 
+const LabPolicy := preload("res://scripts/lab_policy.gd")
+
 var _failed := false
 
 
@@ -8,11 +10,18 @@ class McpStubHost:
 	extends Object
 
 	var signed_in := true
+	var login_attempts := 0
 	var calls: Array = []
 	var respond_calls: Array = []
 
 	func is_authenticated() -> bool:
 		return signed_in
+
+	func logout() -> void:
+		signed_in = false
+
+	func start_login() -> void:
+		login_attempts += 1
 
 	func call_method(name: String, args: Array) -> Dictionary:
 		calls.append([name, args])
@@ -187,10 +196,30 @@ func _run() -> void:
 
 	var chat: Node = root.get_node("Shell").chat_window()
 	check(chat.tab_count() == 2, "chat window holds the two tabs")
-	session.signed_out.emit()
+	mcp._run({}, "sign_out")
 	check(chat.tab_count() == 0, "signing out forgets every chat tab")
+	check(not session.is_authenticated(), "the previous account is signed out")
+	for tool in ["session", "launcher_state"]:
+		var state: Dictionary = mcp._run({}, tool)
+		check(state.get("last_action") == {}, "%s forgets the previous person's action" % tool)
+
+	# A failed choice must block sign-in even outside the window.
+	var parent := OS.get_user_data_dir().path_join("mcp-choice-%d" % Time.get_ticks_usec())
+	LabPolicy.use_for_tests({}, parent.path_join("shared"))
+	check(not LabPolicy.set_shared_choice(true), "missing parent prevents saving shared mode")
+	var blocked: Dictionary = mcp._run({"open_browser": false}, "sign_in")
+	check(not blocked.get("ok", true) and not blocked.get("pending", false), "a failed choice cannot start a sign-in")
+	check(str(blocked.get("error", "")).contains("launcher sign-in screen"), "the error explains where to retry")
+	check(stub.login_attempts == 0, "the host did not start an unprotected sign-in")
+	check(DirAccess.make_dir_absolute(parent) == OK and LabPolicy.set_shared_choice(true), "the player can retry after fixing permissions")
+	var retry: Dictionary = mcp._run({"open_browser": false}, "sign_in")
+	check(retry.get("pending", false) and stub.login_attempts == 1, "the saved choice allows sign-in again")
+	LabPolicy.set_shared_choice(false)
+	DirAccess.remove_absolute(parent)
+	LabPolicy.use_for_tests({})
 	session._scripted = {}
 	session.use_host_for_tests(null)
+	stub.free()
 	if _failed:
 		quit(1)
 		return

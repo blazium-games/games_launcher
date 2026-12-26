@@ -150,6 +150,8 @@ func is_authenticated() -> bool:
 ## Starts a sign-in. The link arrives a moment later through login_url_ready. With open_browser
 ## false the launcher does not open it (an agent that shows the link itself passes false).
 func start_login(open_browser: bool = true) -> void:
+	if LabPolicy.choice_failed():
+		return
 	_open_browser = open_browser
 	login_error = ""
 	login_url = ""
@@ -886,7 +888,7 @@ func sign_out() -> void:
 
 ## Shared computer: drops everything the last account left in memory or on disk here, so nothing about
 ## it is shown to, or reused for, the next person. The game list and pictures are public and stay.
-func forget_account_memory() -> void:
+func forget_account_memory(keep_pending_link: bool = false) -> void:
 	# These display caches can also contain titles and owners from a private library.
 	_titles = {}
 	_owners = {}
@@ -900,7 +902,8 @@ func forget_account_memory() -> void:
 	_friend_names = {}
 	_friends_loaded = false
 	_friends_fetched_ms = 0
-	pending_uri = ""
+	if not keep_pending_link:
+		pending_uri = ""
 	forget_library_cache()
 
 

@@ -1,7 +1,25 @@
 # Shared and lab computers
 
-An administrator can change what the launcher does on one computer with a policy file. Without the file
-the launcher behaves normally.
+## Choose shared mode before signing in
+
+On the sign-in screen, select **This is a shared computer** before you select **Sign in**.
+Closing the launcher signs you out of the launcher. Sign out of your browser separately.
+Use a separate operating system account for each person.
+
+The choice stays on for this operating system user, including after a forced restart.
+The launcher remembers it with an empty `shared-computer` directory in its user data folder.
+It removes the offline library copy, skips saving the library and chat, and ends any saved
+session on restart. Selecting the box does not erase other accounts' old chat files.
+
+To turn the setting off, sign out and clear the box before your next sign-in.
+If the launcher cannot save the choice, check that you can write to its user data folder and
+try again. If the box is locked, an administrator requires shared mode.
+
+## Manage a computer
+
+An administrator can enforce shared mode or change other launcher settings with a policy file.
+An absent or false `shared_computer` setting leaves the choice to the player.
+The player cannot use this choice to change the computer policy or unlock other controls.
 
 ## Where the file goes
 

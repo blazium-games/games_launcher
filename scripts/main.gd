@@ -330,6 +330,7 @@ func _show(page: String, extra: Dictionary) -> void:
 		extra = {"text": blocked}
 		page = "notice"
 	_page = page
+	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL if page == "login" else Control.SIZE_FILL
 	_set_title("")
 	_note("")
 	_sync_frame(page)
@@ -408,6 +409,7 @@ func _on_signed_out() -> void:
 func _login() -> void:
 	var stage := Control.new()
 	stage.custom_minimum_size = Vector2(0, 520)
+	stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	stage.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var glow := TextureRect.new()
 	glow.set_anchors_preset(Control.PRESET_CENTER)
@@ -444,6 +446,7 @@ func _login() -> void:
 	var view := Session.current_login_view()
 	var heading := str(view["heading"])
 	if heading == "Sign in with your Blazium account":
+		stage.custom_minimum_size.y = 420
 		var first := Brand.label("Sign in", "PageTitle")
 		first.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		first.autowrap_mode = TextServer.AUTOWRAP_OFF
@@ -455,12 +458,6 @@ func _login() -> void:
 		second.add_theme_font_size_override("font_size", 18)
 		second.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		box.add_child(second)
-		if LabPolicy.shared_computer():
-			var shared_notice := Brand.label("Shared computer. Sign out of the Launcher and your browser when you finish.", "Muted")
-			shared_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			shared_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			shared_notice.custom_minimum_size = Vector2(340, 0)
-			box.add_child(shared_notice)
 	else:
 		var line := Brand.label(heading, "Section")
 		line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -517,6 +514,8 @@ func _login() -> void:
 			_show("login", {})
 		)
 		go.name = "SignInButton"
+		if not bool(view["cancel"]) and not Session.is_authenticated():
+			_shared_computer_option(box, go)
 		sign_row.add_child(go)
 	if bool(view["cancel"]):
 		var stop := _press("Cancel", "Button", func () -> void:
@@ -529,6 +528,46 @@ func _login() -> void:
 	center.add_child(card)
 	stage.add_child(center)
 	_body.add_child(stage)
+
+
+func _shared_computer_option(box: VBoxContainer, sign_in: Button) -> void:
+	var managed := LabPolicy.shared_by_admin()
+	var option := CheckBox.new()
+	option.name = "SharedComputer"
+	option.text = "This is a shared computer"
+	option.button_pressed = LabPolicy.shared_computer()
+	option.disabled = managed
+	option.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	box.add_child(option)
+	var hint := Brand.label(_shared_hint(managed, option.button_pressed), "Muted")
+	hint.name = "SharedComputerHint"
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint.custom_minimum_size = Vector2(340, 0)
+	box.add_child(hint)
+	sign_in.disabled = LabPolicy.choice_failed()
+	if managed:
+		return
+	option.toggled.connect(func(enabled: bool) -> void:
+		if not LabPolicy.set_shared_choice(enabled):
+			option.set_pressed_no_signal(LabPolicy.shared_computer())
+			sign_in.disabled = enabled
+			hint.text = _shared_hint(false, false) if enabled else "Could not turn off shared mode. You will still sign out on close."
+			return
+		sign_in.disabled = false
+		if enabled:
+			Session.forget_account_memory(true)
+		hint.text = _shared_hint(false, enabled)
+	)
+
+
+func _shared_hint(managed: bool, enabled: bool) -> String:
+	if LabPolicy.choice_failed():
+		return "Could not save. Check folder permissions and select the box again."
+	if not enabled:
+		return "Select to sign out when the launcher closes."
+	var reason := "Set by your administrator." if managed else "Stays on until you uncheck it."
+	return "%s Closing the launcher signs you out here. Sign out of your browser separately." % reason
 
 
 func _note_on_card(box: VBoxContainer, text: String) -> void:

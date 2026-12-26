@@ -42,8 +42,8 @@ func _ready() -> void:
 	_save_timer.wait_time = SAVE_DELAY_SEC
 	_save_timer.timeout.connect(flush)
 	add_child(_save_timer)
-	# A shared computer keeps chat in memory only. History saved before the policy was set is removed.
-	if LabPolicy.shared_computer():
+	# Only an administrator can purge all accounts' old files. Both modes skip chat reads and writes.
+	if LabPolicy.shared_by_admin():
 		forget_saved_chats("user://")
 
 

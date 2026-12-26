@@ -53,6 +53,7 @@ SCRIPTS = [
     "res://tests/user_flows.gd",
     "res://tests/screensaver_wallpaper.gd",
     "res://tests/lab_policy.gd",
+    "res://tests/crash_choice.gd",
 ]
 
 

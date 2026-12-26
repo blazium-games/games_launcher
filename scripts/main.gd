@@ -4,6 +4,7 @@ extends Control
 const Brand := preload("res://scripts/brand.gd")
 const StoreInfo := preload("res://scripts/store_info.gd")
 const LabPolicy := preload("res://scripts/lab_policy.gd")
+const CrashChoice := preload("res://scripts/crash_choice.gd")
 
 var _status: Label
 var _title: Label
@@ -29,6 +30,8 @@ var _game_update_timer: Timer
 
 
 func _ready() -> void:
+	if not Session.ui_preview_active():
+		CrashChoice.at_start()
 	Brand.install(self)
 	var backdrop := ColorRect.new()
 	backdrop.color = Brand.BG
@@ -515,7 +518,9 @@ func _login() -> void:
 		)
 		go.name = "SignInButton"
 		if not bool(view["cancel"]) and not Session.is_authenticated():
-			_shared_computer_option(box, go)
+			var crashes := CrashChoice.option(340)
+			_shared_computer_option(box, go, crashes)
+			box.add_child(crashes)
 		sign_row.add_child(go)
 	if bool(view["cancel"]):
 		var stop := _press("Cancel", "Button", func () -> void:
@@ -530,7 +535,7 @@ func _login() -> void:
 	_body.add_child(stage)
 
 
-func _shared_computer_option(box: VBoxContainer, sign_in: Button) -> void:
+func _shared_computer_option(box: VBoxContainer, sign_in: Button, crashes: VBoxContainer) -> void:
 	var managed := LabPolicy.shared_by_admin()
 	var option := CheckBox.new()
 	option.name = "SharedComputer"
@@ -557,6 +562,8 @@ func _shared_computer_option(box: VBoxContainer, sign_in: Button) -> void:
 		sign_in.disabled = false
 		if enabled:
 			Session.forget_account_memory(true)
+			CrashChoice.choose(false)
+		CrashChoice.refresh(crashes)
 		hint.text = _shared_hint(false, enabled)
 	)
 
@@ -743,6 +750,7 @@ func _profile() -> void:
 		_body.add_child(card)
 	if LauncherUpdates:
 		_body.add_child(_cli_panel())
+	_body.add_child(CrashChoice.option())
 	if not LabPolicy.games_folder().is_empty():
 		var source_hint := Brand.label("This computer checks the school's package folder first. Your games and saves stay in your profile.", "Muted")
 		source_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART

@@ -244,6 +244,11 @@ jobs:
             fi
           fi
 
+      - name: The exported launcher refuses foreign content
+        if: steps.host.outputs.ready == 'true'
+        shell: bash
+        run: bash ci/check_content_lock.sh "${{ matrix.out }}"
+
       - uses: actions/upload-artifact@v4
         if: steps.host.outputs.ready == 'true'
         with:

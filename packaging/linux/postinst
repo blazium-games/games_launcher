@@ -11,8 +11,13 @@ case ":${PATH}:" in
 esac
 EOF
 fi
-if [ ! -x /opt/blazium/bin/blazium-cli ] && [ -x /opt/blazium/games/blazium-cli ]; then
-  cp -a /opt/blazium/games/blazium-cli /opt/blazium/bin/blazium-cli
+# An upgrade also brings the shared blazium-cli up to date, unless BlaziumHub is installed: its package owns that file.
+# The rename also works while the old program is running.
+if [ -x /opt/blazium/games/blazium-cli ]; then
+  if [ ! -x /opt/blazium/bin/blazium-cli ] || { [ ! -e /opt/blazium/engine/blazium-hub ] && [ ! -e /opt/blazium/bin/blazium-hub ]; }; then
+    cp -a /opt/blazium/games/blazium-cli /opt/blazium/bin/.blazium-cli.new
+    mv -f /opt/blazium/bin/.blazium-cli.new /opt/blazium/bin/blazium-cli
+  fi
 fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database /usr/share/applications >/dev/null 2>&1 || true

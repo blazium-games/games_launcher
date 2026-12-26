@@ -7,6 +7,7 @@ signal authenticated
 signal signed_out
 
 const LabPolicy := preload("res://scripts/lab_policy.gd")
+const CrashChoice := preload("res://scripts/crash_choice.gd")
 
 const LIBRARY_TTL_SEC := 30 * 24 * 60 * 60
 const TOP_UP_MIN_CENTS := 500
@@ -226,6 +227,7 @@ func _on_login_state(state: int, error: String) -> void:
 		_relogin_noted = false
 		_friends_loaded = false
 		login_state_changed.emit(state, error)
+		CrashChoice.follow_account(payload(call_host("get_user_settings")))
 		profile = payload(call_host("get_profile"))
 		authenticated.emit()
 		if not pending_uri.is_empty():
@@ -853,7 +855,7 @@ func current_login_view() -> Dictionary:
 ## The kept session is only a promise until the service accepts it. One cheap call checks it; a
 ## rejection shows the sign-in page with the reason instead of failing on the first real page.
 func _validate_restored() -> void:
-	call_host("get_user_settings")
+	CrashChoice.follow_account(payload(call_host("get_user_settings")))
 	profile = payload(call_host("get_profile"))
 	if is_authenticated():
 		return

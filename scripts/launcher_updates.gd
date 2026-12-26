@@ -7,6 +7,7 @@ signal status_changed(message: String)
 signal cli_changed
 
 const CliTools := preload("res://scripts/cli_tools.gd")
+const CliProcess := preload("res://scripts/cli_process.gd")
 const LabPolicy := preload("res://scripts/lab_policy.gd")
 
 const PRODUCT_ORDER := ["launcher", "cli", "crash_reporter"]
@@ -30,11 +31,11 @@ var _last_summary: String = ""
 var _last_error: String = ""
 var _launcher_includes_cli: bool = false
 var _launcher_includes_crash_reporter: bool = false
-var _exec_mutex := Mutex.new()
-var _exec_done: bool = false
-var _exec_code: int = 1
-var _exec_text: String = ""
 var _cli_busy: bool = false
+
+
+func _exit_tree() -> void:
+	CliProcess.close_all()
 
 
 func get_last_summary() -> String:
@@ -390,42 +391,13 @@ func _run(args: PackedStringArray) -> Variant:
 		return null
 	var argv: PackedStringArray = ["--json"]
 	argv.append_array(args)
-	_exec_mutex.lock()
-	_exec_done = false
-	_exec_code = 1
-	_exec_text = ""
-	_exec_mutex.unlock()
-	var thread := Thread.new()
-	thread.start(_worker.bind(bin, argv))
-	while true:
-		_exec_mutex.lock()
-		var done := _exec_done
-		_exec_mutex.unlock()
-		if done:
-			break
+	var tool := CliProcess.new()
+	if not tool.start(bin, argv):
+		_last_error = "could not start %s" % bin
+		return null
+	while tool.running():
 		await get_tree().process_frame
-	thread.wait_to_finish()
-	_exec_mutex.lock()
-	var code := _exec_code
-	var text := _exec_text
-	_exec_mutex.unlock()
-	return _parse(text, code)
-
-
-func _worker(bin: String, argv: PackedStringArray) -> void:
-	var output: Array = []
-	var code := OS.execute(bin, argv, output, true, false)
-	var text := ""
-	for line in output:
-		if text.is_empty():
-			text = str(line)
-		else:
-			text += "\n" + str(line)
-	_exec_mutex.lock()
-	_exec_code = code
-	_exec_text = text
-	_exec_done = true
-	_exec_mutex.unlock()
+	return _parse(tool.text(), tool.code)
 
 
 func _parse(text: String, code: int) -> Variant:

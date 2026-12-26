@@ -54,9 +54,10 @@ static func _apply() -> void:
 	var yes := allowed()
 	ProjectSettings.set_setting(ENABLED, yes)
 	# Newer engines ask for this answer too, and then write no crash file without it.
-	var analytics := Engine.get_singleton("Analytics")
-	if analytics != null and analytics.has_method("set_category_consent"):
-		analytics.call("set_category_consent", "crashes", yes)
+	if Engine.has_singleton("Analytics"):
+		var analytics := Engine.get_singleton("Analytics")
+		if analytics.has_method("set_category_consent"):
+			analytics.call("set_category_consent", "crashes", yes)
 	if not yes:
 		for report: Dictionary in CrashReporter.get_pending_reports():
 			CrashReporter.discard_report(str(report.get("id", "")))

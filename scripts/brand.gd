@@ -10,6 +10,7 @@ const FIELD := Color("16161a")
 const FIELD_HOVER := Color("1c1c22")
 const TEXT := Color("f4f4f5")
 const MUTED := Color("a1a1aa")
+const DIM := Color("85858f")
 const ACCENT := Color("af40df")
 const ACCENT_HI := Color("c77dff")
 const ACCENT_HOVER := Color("9d33cc")
@@ -412,6 +413,9 @@ static func _fields(built: Theme) -> void:
 		built.set_icon(icon, "CheckButton", _switch(on))
 		built.set_icon(icon + "_mirrored", "CheckButton", _switch(on, true))
 		built.set_color("button_%s_color" % icon, "CheckButton", WHITE) # no tint over the picture
+		built.set_icon(icon, "CheckBox", _check(on))
+		built.set_icon(icon + "_disabled", "CheckBox", _check(on, true))
+		built.set_color("checkbox_%s_color" % icon, "CheckBox", WHITE)
 	var option := _flat(BG, 8, LINE_STRONG, 12, 8)
 	built.set_stylebox("normal", "OptionButton", option)
 	built.set_stylebox("hover", "OptionButton", _flat(FIELD, 8, LINE_STRONG, 12, 8))
@@ -521,6 +525,16 @@ static func _switch(on: bool, mirrored := false) -> Texture2D:
 	var knob := "#" + (WHITE if on else MUTED).to_html(false)
 	var image := Image.new()
 	image.load_svg_from_string('<svg xmlns="http://www.w3.org/2000/svg" width="44" height="24"><rect x="1" y="1" width="42" height="22" rx="11" fill="%s" stroke="%s" stroke-width="2"/><circle cx="%d" cy="12" r="7" fill="%s"/></svg>' % [fill, frame, 32 if on != mirrored else 12, knob])
+	return ImageTexture.create_from_image(image)
+
+
+## The box of Blazium 4.8 is almost black. Every frame and tick here has a contrast of 3:1 or more on our cards.
+static func _check(on: bool, disabled := false) -> Texture2D:
+	var fill := "#" + (DIM if disabled else ACCENT).to_html(false) if on else "none"
+	var frame := "#" + (DIM if disabled else ACCENT_HI if on else MUTED).to_html(false)
+	var tick := '<path d="M5 9.5l3 3 5.5-6.5" fill="none" stroke="#%s" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' % (BG if disabled else WHITE).to_html(false) if on else ""
+	var image := Image.new()
+	image.load_svg_from_string('<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18"><rect x="1" y="1" width="16" height="16" rx="4" fill="%s" stroke="%s" stroke-width="2"/>%s</svg>' % [fill, frame, tick])
 	return ImageTexture.create_from_image(image)
 
 

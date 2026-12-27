@@ -71,7 +71,8 @@ static func write(path: String, content: String) -> bool:
 		f.close()
 		return true
 	var target := _absolute(path)
-	if target.is_empty() or content.is_empty() or content.find(String.chr(0)) >= 0 or content.to_utf8_buffer().size() > MAX_BYTES:
+	var bytes := content.to_utf8_buffer()
+	if target.is_empty() or bytes.is_empty() or bytes.has(0) or bytes.size() > MAX_BYTES:
 		return false
 	OS.set_environment(CONTENT_ENV, content)
 	var result := _run(_WRITE_SCRIPT, target)

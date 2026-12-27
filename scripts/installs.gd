@@ -6,6 +6,8 @@ signal changed(game_uid: String)
 
 const LabPolicy := preload("res://scripts/lab_policy.gd")
 const CHANNELS := ["stable", "alpha", "beta", "dev", "custom"]
+const MANAGER_CHANNELS := ["dev", "custom"]
+const BROWSER_TEXT := "This game plays in your browser. It is not downloaded."
 const STALL_MS := 20000
 const OVERALL_MS := 30 * 60 * 1000
 const MAX_DOWNLOAD_BYTES := 32 * 1024 * 1024 * 1024
@@ -177,7 +179,7 @@ func launch(game_uid: String) -> Dictionary:
 	if is_mod(game_uid):
 		return {"ok": false, "error": "This is a mod. Start its game instead."}
 	if not Session.may_play(game_uid):
-		return {"ok": false, "error": "You do not own this game"}
+		return {"ok": false, "error": Session.not_yours_text(game_uid)}
 	if not is_installed(game_uid):
 		return {"ok": false, "error": "Not installed"}
 	if is_running(game_uid):
@@ -276,23 +278,23 @@ func stop(game_uid: String) -> Dictionary:
 	return {"ok": true, "status": "stopped"}
 
 
-func install_file(game_uid: String, file_uid: String) -> Dictionary:
+func install_file(game_uid: String, file_uid: String, channel: String = "") -> Dictionary:
 	if is_running(game_uid):
 		return {"ok": false, "error": "This game is running"}
 	if install_in_progress(game_uid):
 		return {"ok": false, "error": "This game is already installing"}
-	return await install_file_with_progress(game_uid, file_uid)
+	return await install_file_with_progress(game_uid, file_uid, channel)
 
 
-func install_file_with_progress(game_uid: String, file_uid: String) -> Dictionary:
-	return await _install_painted(game_uid, file_uid)
+func install_file_with_progress(game_uid: String, file_uid: String, channel: String = "") -> Dictionary:
+	return await _install_painted(game_uid, file_uid, channel)
 
 
-func _install_painted(game_uid: String, file_uid: String) -> Dictionary:
+func _install_painted(game_uid: String, file_uid: String, channel: String) -> Dictionary:
 	var claim := _claim_install(game_uid)
 	if not bool(claim.get("ok", false)):
 		return claim
-	var prepared := _prepare(game_uid, file_uid)
+	var prepared := _prepare(game_uid, file_uid, channel)
 	if not bool(prepared.get("ok", false)):
 		_release_install(game_uid)
 		return prepared
@@ -381,11 +383,11 @@ func _lab_package(prepared: Dictionary, part: String) -> Dictionary:
 	return {"code": 200, "sha256": digest, "size": size, "part": part}
 
 
-func _prepare(game_uid: String, file_uid: String) -> Dictionary:
+func _prepare(game_uid: String, file_uid: String, picked: String = "") -> Dictionary:
 	if not Session.is_authenticated():
 		return {"ok": false, "error": "Sign in first"}
 	if not Session.may_play(game_uid):
-		return {"ok": false, "error": "You do not own this game"}
+		return {"ok": false, "error": Session.not_yours_text(game_uid)}
 	var listing := Session.files(game_uid)
 	var issue := listing_failure_text(listing)
 	if issue != "":
@@ -394,7 +396,7 @@ func _prepare(game_uid: String, file_uid: String) -> Dictionary:
 		return {"ok": false, "error": "That file is not part of this game"}
 	var link := Session.download(file_uid)
 	if not Session.ok(link):
-		return {"ok": false, "error": download_access_text(link)}
+		return {"ok": false, "error": download_access_text(link), "join": refused_for_access(link)}
 	var linked_game := str(link.get("game_uid", ""))
 	if linked_game != "" and linked_game != game_uid:
 		return {"ok": false, "error": "That file is not part of this game"}
@@ -407,7 +409,7 @@ func _prepare(game_uid: String, file_uid: String) -> Dictionary:
 	var dest := install_dest(game_uid, filename)
 	if dest == "":
 		return {"ok": false, "error": "The download filename is not valid"}
-	var row := _file_row(listing, file_uid)
+	var row := _file_row(listing, file_uid, picked)
 	var channel := str(row.get("channel", "")).strip_edges().to_lower()
 	if channel == "" or not CHANNELS.has(channel):
 		channel = "stable"
@@ -591,6 +593,22 @@ func pick_from_rows(rows: Variant, channel: String, host_os: String) -> String:
 	return fallback
 
 
+## The channel to download from and its file, or empty values when there is none. A named channel is
+## strict. Without one, the channel the person follows comes first and then the others in a fixed order,
+## because the builds of an alpha can be on stable and the other way round. The service lists only files
+## this person may download; dev and custom are for the managers of the game.
+func pick_download(listing: Dictionary, channel: String, host_os: String) -> Dictionary:
+	var order: Array = [resolve_channel(channel, str(listing.get("channel", "")))]
+	if channel.strip_edges() == "":
+		order += CHANNELS.filter(func (name: String) -> bool:
+			return not MANAGER_CHANNELS.has(name) or bool(listing.get("manager", false)))
+	for name: String in order:
+		var file_uid := pick_from_rows(listing.get("files", []), name, host_os)
+		if file_uid != "":
+			return {"file_uid": file_uid, "channel": name}
+	return {"file_uid": "", "channel": ""}
+
+
 ## browser_instead is true when this computer has no download and a web build can be played.
 func browser_instead(rows: Variant, host_os: String) -> bool:
 	if pick_from_rows(rows, "stable", host_os) != "" or pick_from_rows(rows, "alpha", host_os) != "" or pick_from_rows(rows, "beta", host_os) != "":
@@ -608,6 +626,21 @@ func browser_instead(rows: Variant, host_os: String) -> bool:
 	return false
 
 
+## True when nothing can be downloaded here and a web build can be played.
+func plays_in_browser(listing: Dictionary) -> bool:
+	return str(pick_download(listing, "", os_name())["file_uid"]) == "" and browser_instead(listing.get("files", []), os_name())
+
+
+## Why nothing can be installed from this list, or "" when something can. A list that failed to load
+## says nothing about the builds, so it gives "" too.
+func no_download_text(listing: Dictionary, channel: String = "") -> String:
+	if listing_failure_text(listing) != "" or pick_listed_file(listing, channel) != "":
+		return ""
+	if plays_in_browser(listing):
+		return BROWSER_TEXT
+	return missing_text(channel, listing.get("files", []), os_name())
+
+
 func browser_url(game_uid: String) -> String:
 	var uid := game_uid.strip_edges()
 	if uid == "":
@@ -622,10 +655,7 @@ func pick_file(game_uid: String, channel: String) -> String:
 func pick_listed_file(body: Dictionary, channel: String) -> String:
 	if listing_failure_text(body) != "":
 		return ""
-	var chosen := resolve_channel(channel, str(body.get("channel", "")))
-	if chosen.is_empty():
-		return ""
-	return pick_from_rows(body.get("files", []), chosen, os_name())
+	return str(pick_download(body, channel, os_name())["file_uid"])
 
 
 func plan_update(record: Dictionary, listing: Dictionary, host_os: String) -> Dictionary:
@@ -634,8 +664,11 @@ func plan_update(record: Dictionary, listing: Dictionary, host_os: String) -> Di
 	var chosen := resolve_channel(installed, followed)
 	# The account's follow wins when the files API names stable, alpha, or beta
 	# and that is not the channel already installed. The offer is only a plan.
-	if (followed == "stable" or followed == "alpha" or followed == "beta") and followed != installed and CHANNELS.has(followed):
-		chosen = followed
+	# It does not win without a build there: that install came from another channel and stays on it.
+	# A manager follows nothing, so the installed channel stays too.
+	if (followed == "stable" or followed == "alpha" or followed == "beta") and followed != installed and not (bool(listing.get("manager", false)) and CHANNELS.has(installed)):
+		if not CHANNELS.has(installed) or pick_from_rows(listing.get("files", []), followed, host_os) != "":
+			chosen = followed
 	if chosen.is_empty():
 		return {}
 	var latest := pick_from_rows(listing.get("files", []), chosen, host_os)
@@ -648,7 +681,15 @@ func plan_update(record: Dictionary, listing: Dictionary, host_os: String) -> Di
 			if row is Dictionary and str(row.get("file_uid", "")) == latest:
 				build_id = str(row.get("build_id", ""))
 				break
-	return {"file_uid": latest, "build_id": build_id, "channel": chosen}
+	var offer := {"file_uid": latest, "build_id": build_id, "channel": chosen}
+	if CHANNELS.has(installed) and installed != chosen:
+		offer["from"] = installed
+	return offer
+
+
+## The button for an offer. A move to another channel is never called a plain update.
+func offer_label(offer: Dictionary) -> String:
+	return "Switch to %s" % str(offer.get("channel", "stable")) if offer.has("from") else "Update"
 
 
 ## What an install link should show: "install" for a new game, "update" or "installed" for one that is
@@ -776,14 +817,19 @@ func _file_sha256(path: String) -> String:
 	return ctx.finish().hex_encode().to_lower()
 
 
-func _file_row(listing: Dictionary, file_uid: String) -> Dictionary:
+## A promoted build is listed once for each channel, so the picked channel decides between the rows.
+func _file_row(listing: Dictionary, file_uid: String, channel: String = "") -> Dictionary:
 	var rows = listing.get("files", [])
 	if not (rows is Array):
 		return {}
+	var first := {}
 	for row in rows:
 		if row is Dictionary and str(row.get("file_uid", "")) == file_uid:
-			return row
-	return {}
+			if channel == "" or str(row.get("channel", "")).to_lower() == channel:
+				return row
+			if first.is_empty():
+				first = row
+	return first
 
 
 func _write_record(game_uid: String, prepared: Dictionary, path: String, launch_sha256: String = "") -> bool:
@@ -1087,7 +1133,7 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 
 func install_basename(filename: String) -> String:
 	var text := filename.replace("\\", "/").strip_edges()
-	if text.find(String.chr(0)) >= 0:
+	if text.to_utf8_buffer().has(0):
 		return ""
 	var base := text.get_file().strip_edges()
 	if base == "" or base == "." or base == ".." or base.contains("..") or base.contains(":") or base.contains("/") or base.contains("\\"):
@@ -1206,13 +1252,38 @@ func listing_failure_text(listing: Dictionary) -> String:
 	return _request_advice(listing, "Could not load the list of game files. Check your connection and try again. If this continues, ask IT to check access to Blazium Games.")
 
 
+## The service refused the file because this account has no seat or is not on its channel.
+func refused_for_access(link: Dictionary) -> bool:
+	return int(str(link.get("code", 0))) in [4074, 4270]
+
+
+## Refusals that the person can understand and act on. "" for all others.
+func refusal_text(link: Dictionary) -> String:
+	match int(str(link.get("code", 0))):
+		4270:
+			return "You do not have access to this alpha or beta. Open its store page to see how to join."
+		4074:
+			return "This build is on a channel that you cannot use. Open the store page to see how to get access."
+		4099:
+			return "This build is still being scanned for viruses. Try again in a few minutes."
+		4220:
+			return "This build did not pass the virus scan, so it cannot be downloaded."
+	return ""
+
+
 func download_access_text(link: Dictionary) -> String:
+	var refused := refusal_text(link)
+	if refused != "":
+		return refused
 	return _request_advice(link, "Could not get a download link. Check your connection and your library, then try again.")
 
 
 # The host can include temporary links or raw transport errors. Use the
 # response to choose guidance without putting those details on screen.
 func _request_advice(result: Dictionary, fallback: String) -> String:
+	var step := Session.account_step_text(result)
+	if step != "":
+		return step
 	var status := str(result.get("http_status", result.get("status", "")))
 	if status.is_valid_int() and status.to_int() >= 400 and status.to_int() <= 599:
 		return http_failure_text(status.to_int())
@@ -1361,6 +1432,33 @@ func available_channels(rows: Variant, host_os: String) -> PackedStringArray:
 			continue
 		found.append(channel)
 	return found
+
+
+## Why there is nothing to download here: another channel has it, it is still being scanned, it did not
+## pass, it is for another computer, or there is nothing yet.
+func missing_text(channel: String, rows: Variant, host_os: String) -> String:
+	if not available_channels(rows, host_os).is_empty():
+		return channel_missing_text(channel, rows, host_os)
+	var asked := channel.strip_edges().to_lower()
+	var scanning := false
+	var failed := false
+	var others := false
+	for row in rows if rows is Array else []:
+		if not (row is Dictionary) or (asked != "" and str(row.get("channel", "")).to_lower() != asked):
+			continue
+		if str(row.get("os", "")).to_lower() != host_os:
+			others = others or bool(row.get("downloadable", false))
+			continue
+		var scan := str(row.get("scan", ""))
+		scanning = scanning or scan == "scanning" or scan == "pending"
+		failed = failed or scan == "infected" or scan == "error"
+	if scanning:
+		return "The build for this computer is still being scanned for viruses. Try again in a few minutes."
+	if failed:
+		return "The build for this computer did not pass the virus scan, so it cannot be downloaded."
+	if others:
+		return "There is no build for this computer. The game has builds for other systems."
+	return "There is no build that you can download yet."
 
 
 func channel_missing_text(channel: String, rows: Variant, host_os: String) -> String:

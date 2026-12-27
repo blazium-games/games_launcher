@@ -57,6 +57,14 @@ func _contrast(a: Color, b: Color) -> float:
 func _switch_is_visible() -> void:
 	var brand: GDScript = load("res://scripts/brand.gd")
 	var theme: Theme = brand.theme()
+	check(theme.get_color("checkbox_checked_color", "CheckBox") == brand.WHITE and theme.get_color("checkbox_unchecked_color", "CheckBox") == brand.WHITE, "nothing tints a check box")
+	for state in ["", "_disabled"]:
+		var on := theme.get_icon("checked" + state, "CheckBox").get_image()
+		var off := theme.get_icon("unchecked" + state, "CheckBox").get_image()
+		for card: Color in [brand.BG, brand.RAISED, brand.FIELD, brand.FIELD_HOVER]:
+			check(_contrast(on.get_pixel(9, 1), card) >= 3.0 and _contrast(off.get_pixel(9, 1), card) >= 3.0, "the frame of a check box is visible")
+		check(_contrast(on.get_pixel(8, 12), on.get_pixel(4, 5)) >= 3.0, "the tick is visible on its box")
+		check(off.get_pixel(9, 9).a == 0.0, "an empty check box is empty")
 	check(theme.get_color("button_checked_color", "CheckButton") == brand.WHITE and theme.get_color("button_unchecked_color", "CheckButton") == brand.WHITE, "nothing tints the switch")
 	for kind in ["", "_mirrored"]:
 		var on := theme.get_icon("checked" + kind, "CheckButton").get_image()

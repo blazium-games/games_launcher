@@ -323,9 +323,10 @@ func send_invite(username: String, game_uid: String) -> bool:
 
 
 func _send(text: String) -> bool:
-	if _tls == null or text.contains(String.chr(13)) or text.contains("\n") or text.contains(String.chr(0)):
+	var line := (text + String.chr(13) + "\n").to_utf8_buffer()
+	if _tls == null or text.contains(String.chr(13)) or text.contains("\n") or line.has(0):
 		return false
-	return _tls.put_data((text + String.chr(13) + "\n").to_utf8_buffer()) == OK
+	return _tls.put_data(line) == OK
 
 
 func _finish_login() -> void:
@@ -458,7 +459,7 @@ func game_part_line(game_uid: String) -> String:
 func privmsg_line(target: String, text: String) -> String:
 	if not target_ok(target):
 		return ""
-	var clean := text.replace(String.chr(13), "").replace("\n", " ").replace(String.chr(0), "").strip_edges()
+	var clean := text.replace(String.chr(13), "").replace("\n", " ").strip_edges()
 	if clean.is_empty():
 		return ""
 	return "PRIVMSG %s :%s" % [target, clean]

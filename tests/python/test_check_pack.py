@@ -22,6 +22,13 @@ def _pack(names: list[str], flags: int = 0) -> bytes:
     return out
 
 
+def _pack_4(names: list[str]) -> bytes:
+    """The layout of Blazium 4.8: the header names the place of the list, which follows the files."""
+    head, rest = _pack(names)[:32], _pack(names)[96:]
+    files = b"content of the files"
+    return head[:4] + struct.pack("<I", 4) + head[8:] + struct.pack("<Q", 96 + len(files)) + b"\0" * 56 + files + rest
+
+
 def _project(tmp_path: Path) -> Path:
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scenes").mkdir()
@@ -42,6 +49,12 @@ def test_reads_a_pack_alone_and_inside_a_program():
     assert check_pack.pack_files(pack) == want
     program = b"MZ program" + pack
     assert check_pack.pack_files(program + struct.pack("<Q", len(pack)) + b"GDPC") == want
+
+
+def test_reads_the_pack_of_blazium_4_8():
+    pack = _pack_4(GOOD)
+    assert check_pack.pack_files(pack) == check_pack.pack_files(_pack(GOOD))
+    assert check_pack.pack_files(b"MZ program" + pack + struct.pack("<Q", len(pack)) + b"GDPC") == check_pack.pack_files(_pack(GOOD))
 
 
 @pytest.mark.parametrize("data", [b"MZ no pack here", _pack([]), _pack(GOOD, flags=1), b"x" + struct.pack("<Q", 999) + b"GDPC"])

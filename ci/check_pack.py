@@ -34,9 +34,13 @@ def pack_files(data: bytes) -> set[str]:
     if start < 0 or data[start : start + 4] != MAGIC:
         raise SystemExit("the pack in this file is damaged")
     version, _major, _minor, _patch, flags = struct.unpack_from("<5I", data, start + 4)
-    if version != 2 or flags & 1:
+    # Version 2 is Godot 4.3, version 4 is Blazium 4.8.
+    if version not in (2, 3, 4) or flags & 1:
         raise SystemExit(f"cannot read this pack (version {version}, flags {flags})")
     at = start + 4 + 20 + 8 + 64
+    if version > 2:
+        # The list of files is at the end. The header says where.
+        at = start + struct.unpack_from("<Q", data, start + 4 + 20 + 8)[0]
     count = struct.unpack_from("<I", data, at)[0]
     at += 4
     names = set()

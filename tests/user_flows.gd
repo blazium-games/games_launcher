@@ -84,7 +84,7 @@ func _run() -> void:
 		"get_library": {"success": true, "data": {"library": [{"game_uid": uid_a, "name": "Harbor", "play_seconds": 120}]}},
 		"get_game_overview": {"success": true, "data": {"name": "Freebie", "price_cents": 0, "donations_enabled": false, "username": "studio"}},
 		"get_game_changelog": {"success": true, "data": {}},
-		"list_game_files": {"success": true, "data": {"channel": "stable", "files": [{"file_uid": "f-new", "os": os_name, "channel": "stable", "downloadable": true, "latest": true, "build_id": "b-new"}]}},
+		"list_game_files": {"success": true, "data": {"channel": "stable", "files": [{"file_uid": "f-new", "os": os_name, "channel": "stable", "downloadable": true, "latest": true, "build_id": "b-new"}, {"file_uid": "f-beta", "os": os_name, "channel": "beta", "downloadable": true, "latest": true, "build_id": "b-beta"}]}},
 		"get_wallet": {"success": true, "data": {"balance_cents": 1500, "available_cents": 1500}},
 		"get_payment_options": {"success": true, "data": {"min_cents": 500, "max_cents": 10000}},
 		"get_public_games": {"success": true, "data": {"games": []}},

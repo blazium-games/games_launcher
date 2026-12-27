@@ -20,7 +20,7 @@ refused() {
   local name="$1" code=0
   shift
   timeout 60 "$exe" --headless "$@" > out.txt 2>&1 || code=$?
-  if grep -q "FOREIGN CONTENT RAN" out.txt || [ "$code" -ne 1 ] || ! grep -q "only runs its own content" out.txt; then
+  if grep -q "FOREIGN CONTENT RAN" out.txt || [ "$code" -ne 1 ] || ! grep -qE "only runs its own content|without support for path overrides" out.txt; then
     cat out.txt
     echo "::error::the exported launcher did not refuse $name (exit $code)"
     exit 1
@@ -33,8 +33,21 @@ refused "--main-pack" --main-pack pack.zip
 refused "--scene" --scene scene.tscn
 refused "a scene file" scene.tscn
 printf '[application]\nrun/main_scene="res://scene.tscn"\n' > override.cfg
-refused "override.cfg in the start folder"
-rm override.cfg
+# Blazium 4.8 changes to the launcher's own folder at once and never looks at the start folder. Earlier it refuses.
+code=0
+timeout 60 "$exe" --headless --ensure-launcher-remote > out.txt 2>&1 || code=$?
+if grep -q "FOREIGN CONTENT RAN" out.txt || { [ "$code" -ne 0 ] && ! grep -q "only runs its own content" out.txt; }; then
+  cat out.txt
+  echo "::error::override.cfg in the start folder changed the launcher (exit $code)"
+  exit 1
+fi
+echo "refused or ignored: override.cfg in the start folder"
+beside="$(dirname "$exe")/override.cfg"
+[ ! -e "$beside" ] || { echo "::error::$beside already exists"; exit 1; }
+trap 'rm -rf "$work" "$beside"' EXIT
+mv override.cfg "$beside"
+refused "override.cfg next to the launcher"
+rm "$beside"
 
 # The start folder may name an extension. The launcher must not look at it.
 echo 'res://foreign.gdextension' > .godot/extension_list.cfg

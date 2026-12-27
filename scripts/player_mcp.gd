@@ -275,20 +275,29 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			Shell.show_listing(str(args.get("game_uid", "")), false)
 			return {"ok": true}
 		"library":
+			Session.invalidate_library()
 			return Session.library()
 		"install":
 			var install_uid := str(args.get("game_uid", ""))
 			if Installs.install_in_progress(install_uid):
 				return {"ok": true, "started": true, "message": "Already installing"}
-			var file_uid := Installs.pick_file(install_uid, str(args.get("channel", "")))
+			var access := Session.play_options(install_uid)
+			if access.join:
+				return {"ok": false, "error": Session.no_access_text(access.overview), "store_url": Session.store_url(access.overview)}
+			var listing := Session.files(install_uid)
+			var issue := Installs.listing_failure_text(listing)
+			if issue != "":
+				return {"ok": false, "error": issue}
+			var wanted := str(args.get("channel", ""))
+			var picked := Installs.pick_download(listing, wanted, Installs.os_name())
+			var file_uid := str(picked["file_uid"])
 			if file_uid.is_empty():
-				var rows: Variant = Session.files(install_uid).get("files", [])
-				if Installs.browser_instead(rows, Installs.os_name()):
+				if Installs.plays_in_browser(listing):
 					return {"ok": true, "plays_in_browser": true, "url": Installs.browser_url(install_uid), "message": "This game plays in the browser and is not downloaded"}
-				return {"ok": false, "error": "There is no download for this computer"}
+				return {"ok": false, "error": Installs.missing_text(wanted, listing.get("files", []), Installs.os_name())}
 			# The install yields while it downloads. Started without waiting, it runs on and a failure
 			# before the first wait comes back as the result.
-			var started = Callable(Installs, "install_file_with_progress").call(install_uid, file_uid)
+			var started = Callable(Installs, "install_file_with_progress").call(install_uid, file_uid, str(picked["channel"]))
 			if started is Dictionary:
 				return started
 			return {"ok": true, "started": true, "message": "Installing. Call game_status to follow it."}
@@ -305,6 +314,7 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 				_outcome("uninstall", removed, "%s uninstalled" % title)
 			)
 		"launch":
+			Session.invalidate_library()
 			return Installs.launch(str(args.get("game_uid", "")))
 		"game_status":
 			var status := Installs.status(str(args.get("game_uid", "")))
@@ -322,7 +332,9 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			var total := int(quoted.get("total_cents", args.get("amount_cents", 0)))
 			var title := Session.display_name(Session.game_title(game_uid), game_uid)
 			var price := int(quoted.get("price_cents", args.get("amount_cents", 0)))
-			return Confirm.ask("purchase", "Buy %s?" % title, Session.purchase_confirm_text(total, title), func ():
+			var edition := Session.edition_text(quoted)
+			var detail := title if edition == "" else "%s. %s" % [title, edition]
+			return Confirm.ask("purchase", "Buy %s?" % title, Session.purchase_confirm_text(total, detail), func ():
 				var result := Session.purchase(game_uid, kind, price, total, Session.purchase_key(game_uid, kind, total))
 				if Session.ok(result):
 					Session.clear_purchase_key(game_uid, kind, total)

@@ -5,6 +5,8 @@ signal login_url_ready(url: String)
 signal login_state_changed(state: int, error: String)
 signal authenticated
 signal signed_out
+## The service wants one step on the website before it answers for this account again. "" when nothing is open.
+signal account_step_changed(text: String)
 
 const LabPolicy := preload("res://scripts/lab_policy.gd")
 const CrashChoice := preload("res://scripts/crash_choice.gd")
@@ -14,6 +16,15 @@ const TOP_UP_MIN_CENTS := 500
 const TOP_UP_CAP_CENTS := 50000
 const CARD_FEE_BPS := 290
 const CARD_FEE_FIXED_CENTS := 30
+
+## Refusals that a person ends on the website. The session stays valid meanwhile.
+const ACCOUNT_STEPS := {
+	4110: "Accept the updated terms on blazium.games to keep using your account.",
+	4111: "Finish setting up your account on blazium.games to continue.",
+	4112: "Set up an authenticator app, or skip it, on blazium.games to continue.",
+}
+const ACCOUNT_STEP_URL := "https://blazium.games/account/finish"
+const ACCOUNT_STEP_RECHECK_MS := 5000
 
 var login_url: String = ""
 var login_code: String = ""
@@ -43,6 +54,8 @@ var _friend_names: Dictionary = {}
 var _friends_loaded: bool = false
 var _friends_fetched_ms: int = 0
 var _relogin_noted: bool = false
+var account_step: String = ""
+var _account_step_checked_ms: int = 0
 var _open_browser: bool = true
 var _top_up_min: int = TOP_UP_MIN_CENTS
 var _top_up_max: int = TOP_UP_CAP_CENTS
@@ -94,6 +107,9 @@ func resume_kept_session(host: Object, shared: bool) -> String:
 ## Shared computer: whoever closes the launcher is signed out, so the next person starts at sign-in.
 ## A crash or a forced quit skips this; the next start ends the kept session instead (resume_kept_session).
 func _notification(what: int) -> void:
+	# Back from the browser, where the person may have finished the step.
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN and account_step != "" and Time.get_ticks_msec() - _account_step_checked_ms >= ACCOUNT_STEP_RECHECK_MS:
+		check_account_step.call_deferred()
 	if what == NOTIFICATION_WM_CLOSE_REQUEST and LabPolicy.shared_computer() and not ui_preview:
 		var host := _host()
 		if host != null and host.has_method("is_authenticated") and bool(host.is_authenticated()) and host.has_method("logout"):
@@ -226,6 +242,7 @@ func _on_login_state(state: int, error: String) -> void:
 		browser_opened = false
 		_relogin_noted = false
 		_friends_loaded = false
+		_set_account_step("")
 		login_state_changed.emit(state, error)
 		CrashChoice.follow_account(payload(call_host("get_user_settings")))
 		profile = payload(call_host("get_profile"))
@@ -254,6 +271,12 @@ func call_host(method: String, args: Array = []) -> Dictionary:
 	var result = host.callv(method, args)
 	if result is Dictionary:
 		note_session_expired(result)
+		var step := account_step_text(result)
+		if step != "":
+			_set_account_step(step)
+		elif account_step != "" and method == "get_library" and ok(result):
+			# Deferred, because the library page is being drawn right now.
+			_set_account_step.call_deferred("")
 		return result
 	return {}
 
@@ -317,22 +340,77 @@ func may_play(game_uid: String) -> bool:
 		return true
 	if _free_games.has(game_uid):
 		return true
-	if price_is_free(overview(game_uid)):
+	var body := overview(game_uid)
+	if price_is_free(body) and not needs_access(game_uid, body):
 		_free_games[game_uid] = true
 		return true
 	return false
 
 
-## Take one fresh snapshot before drawing a play or install action. A past
-## free result in the install cache is not a current offer.
-func play_options(game_uid: String) -> Dictionary:
-	if owns(game_uid):
-		return {"play": true, "buy": false}
+## "alpha" or "beta" while the game is in that stage, else "".
+func preview_stage(body: Dictionary) -> String:
+	var stage := overview_text(body, ["status"]).to_lower()
+	return stage if stage == "alpha" or stage == "beta" else ""
+
+
+## True for a free alpha or beta that this account may not download. A price of zero does not open it:
+## the service wants a seat. The game's own managers have none, and the file list says who they are.
+## Without a live library or a file list nothing is claimed, and the download gives the answer.
+func needs_access(game_uid: String, body: Dictionary) -> bool:
+	if not price_is_free(body) or preview_stage(body) == "" or owns(game_uid) or not library_is_live():
+		return false
+	var listing := files(game_uid)
+	return not bool(listing.get("manager", false)) if ok(listing) else int(str(listing.get("code", 0))) == 4270
+
+
+func no_access_text(body: Dictionary) -> String:
+	return "You do not have access to this %s. Open its store page to see how to join." % preview_stage(body)
+
+
+## Why this account may not install or start a game.
+func not_yours_text(game_uid: String) -> String:
 	var body := overview(game_uid)
+	return no_access_text(body) if needs_access(game_uid, body) else "You do not own this game"
+
+
+## The game's page on the website, or "" when its address is not known.
+func store_url(body: Dictionary) -> String:
+	var owner := overview_text(body, ["username"]).to_lower()
+	var page := overview_text(body, ["vanity_name"])
+	if page == "" or RegEx.create_from_string("^[a-z0-9_-]+$").search(owner) == null:
+		return ""
+	return "https://%s.blazium.games/%s" % [owner, page.uri_encode()]
+
+
+## "Alpha access" or "Beta access" for a library row that is a seat and not a purchase, else "".
+func seat_label(row: Dictionary) -> String:
+	var stage := str(row.get("status", "")).to_lower()
+	if str(row.get("source", "")) != "preview" or (stage != "alpha" and stage != "beta"):
+		return ""
+	return "%s access" % stage.capitalize()
+
+
+func library_row(game_uid: String) -> Dictionary:
+	for row in owned_games():
+		if str(row.get("game_uid", "")) == game_uid:
+			return row
+	return {}
+
+
+## Take one fresh snapshot before drawing a play or install action. A past
+## free result in the install cache is not a current offer. The library is asked
+## again too: a seat can be given or taken on the website while this runs.
+func play_options(game_uid: String) -> Dictionary:
+	invalidate_library()
+	if owns(game_uid):
+		return {"play": true, "buy": false, "join": false}
+	var body := overview(game_uid)
+	if needs_access(game_uid, body):
+		return {"play": false, "buy": false, "join": true, "overview": body}
 	var free := price_is_free(body)
 	if free:
 		_free_games[game_uid] = true
-	return {"play": free, "buy": not free and can_show_purchase(body), "overview": body}
+	return {"play": free, "buy": not free and can_show_purchase(body), "join": false, "overview": body}
 
 
 func invalidate_library() -> void:
@@ -531,11 +609,14 @@ func listing(game_uid: String) -> Dictionary:
 	var owner := overview_text(overview_body, ["username", "developer"])
 	if owner != "":
 		remember_owner(game_uid, owner)
+	var join := needs_access(game_uid, overview_body)
 	return {
 		"overview": overview_body,
 		"changelog": changelog(game_uid),
 		"owned": owned,
-		"free": price_is_free(overview_body),
+		"free": price_is_free(overview_body) and not join,
+		"join": join,
+		"seat": seat_label(library_row(game_uid)),
 		"may_write": owned or seconds > 0,
 	}
 
@@ -565,7 +646,7 @@ func overview(game_uid: String) -> Dictionary:
 	if ui_preview and _preview != null:
 		return _preview.overview(game_uid)
 	var body := payload(call_host("get_game_overview", [owner_segment(game_uid), game_uid]))
-	if not price_is_free(body):
+	if not price_is_free(body) or preview_stage(body) != "":
 		_free_games.erase(game_uid)
 	return body
 
@@ -681,6 +762,12 @@ func payment_error(body: Dictionary) -> String:
 	return ""
 
 
+## The launcher cannot choose an edition: the service picks it, so the price says which one it is.
+func edition_text(quoted: Dictionary) -> String:
+	var name := str(quoted.get("sku_name", "")).strip_edges()
+	return "Edition: %s" % name if name != "" else ""
+
+
 func purchase_confirm_text(total_cents: int, detail: String) -> String:
 	return "Total %s. %s" % [format_cents(total_cents), detail]
 
@@ -765,7 +852,39 @@ func public_user(username: String) -> Dictionary:
 	return payload(call_host("get_public_user", [username]))
 
 
+## What the person has to do on the website when a call was refused for that reason, else "".
+func account_step_text(result: Dictionary) -> String:
+	if ok(result):
+		return ""
+	var err: Variant = result.get("error", "")
+	var code: Variant = err.get("code", 0) if err is Dictionary else result.get("code", 0)
+	return str(ACCOUNT_STEPS.get(int(str(code)), ""))
+
+
+func _set_account_step(text: String) -> void:
+	if text == account_step:
+		return
+	account_step = text
+	account_step_changed.emit(text)
+
+
+## Asks the service once whether the step is still open. True when nothing is open any more.
+func check_account_step() -> bool:
+	if account_step == "":
+		return true
+	_account_step_checked_ms = Time.get_ticks_msec()
+	# A session that ended meanwhile has its own message on the sign-in page.
+	if not ok(call_host("get_user_settings")) and is_authenticated():
+		return false
+	invalidate_library()
+	_set_account_step("")
+	return true
+
+
 func error_text(result: Dictionary) -> String:
+	var step := account_step_text(result)
+	if step != "":
+		return step
 	if str(result.get("code", "")) == "game_mismatch" and not result.has("error"):
 		return GAME_MISMATCH_TEXT
 	var err = result.get("error", "")
@@ -879,6 +998,7 @@ func sign_out() -> void:
 	browser_opened = false
 	login_state = 0
 	_relogin_noted = false
+	_set_account_step("")
 	_friends_loaded = false
 	_friend_names = {}
 	invalidate_library()
@@ -948,6 +1068,8 @@ func status() -> Dictionary:
 		"error": login_error,
 		"stored_by_os": bool(info.get("stored_by_os", false)),
 	}
+	if account_step != "":
+		out["account_step"] = {"message": account_step, "url": ACCOUNT_STEP_URL}
 	if not signed_in and login_url != "":
 		out["login"] = {"url": login_url, "code": login_code, "verification_url": login_verification_url, "expires_in": login_expires_in, "browser_opened": browser_opened, "notice": login_notice}
 	return out
@@ -981,7 +1103,7 @@ func note_session_expired(result: Dictionary) -> bool:
 
 
 func offline_notice() -> String:
-	if library_is_live() or _library_saved_at <= 0:
+	if library_is_live() or _library_saved_at <= 0 or account_step != "":
 		return ""
 	var when := Time.get_datetime_string_from_unix_time(_library_saved_at, true)
 	return "Offline, showing library from %s" % when

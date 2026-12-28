@@ -177,6 +177,15 @@ func _run() -> void:
 	host.rows = [manager.duplicate()]
 	host.rows[0].can_manage = false
 	check(not session.play_options(GAME).play, "a source string without active membership cannot unlock a build")
+	listing.manager = true
+	session.invalidate_library()
+	check(session.manages(GAME), "the first account manages this project")
+	session.forget_account_memory(true)
+	listing.manager = false
+	check(not session.manages(GAME), "switching accounts forgets a positive manager result")
+	session.forget_account_memory()
+	listing.manager = true
+	check(session.manages(GAME), "the next account is checked again after a negative result")
 	session.use_host_for_tests(null)
 	check(not session.can_follow_channel(), "a host without the setter offers no channel change")
 	session._scripted = {"get_library": {"library": [paid]}}

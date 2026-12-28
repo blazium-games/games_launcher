@@ -10,8 +10,9 @@
 ; This setup runs elevated, so it only starts a hub setup that was downloaded into
 ; {tmp} against a pinned sha256 and then checked by select_hub.ps1.
 ; /LAUNCH starts the launcher after the install. The launcher's own update passes it, because
-; the launcher closes itself and may be gone before this setup looks for it. A silent install
-; without it starts the launcher only when this setup had to close it.
+; older versions close themselves and may be gone before this setup looks for them. A silent
+; install without it starts the launcher only when this setup had to close it. A setup that fails
+; starts the old launcher again in both cases.
 ;
 ; The wizard always says what it is doing. The Hub download has its own page with a
 ; progress bar and a Cancel button, every later step sets the status line, and the
@@ -104,6 +105,7 @@ const
 var
   LauncherRunning: Boolean;
   LaunchParam: Boolean;
+  FilesInstalled: Boolean;
   SkipProtocol: Boolean;
   CliWasPresent: Boolean;
   HubParam: Boolean;
@@ -443,6 +445,7 @@ begin
   Result := True;
   LauncherRunning := False;
   LaunchParam := False;
+  FilesInstalled := False;
   SkipProtocol := False;
   HubParam := False;
   HubSetupPath := '';
@@ -489,6 +492,28 @@ begin
     HubSummary := 'BlaziumHub was skipped. ' + Detail;
 end;
 
+// [Run] is skipped when the setup fails or is cancelled after it closed the launcher. Then start the
+// launcher here. It compares its version with the one it expected and says that it was not updated.
+// A second start is harmless; the launcher allows one instance.
+procedure DeinitializeSetup;
+var
+  Launcher: String;
+  ResultCode: Integer;
+begin
+  if FilesInstalled or not StartLauncherAfterwards then
+    exit;
+  try
+    // Raises an exception when the setup stopped before the folder was chosen.
+    Launcher := ExpandConstant('{app}\{#MyAppExeName}');
+  except
+    exit;
+  end;
+  if not FileExists(Launcher) then
+    exit;
+  Log('Step: not installed, starting the launcher again');
+  ExecAsOriginalUser(Launcher, '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+end;
+
 function ProtocolSummary: String;
 begin
   if SkipProtocol then
@@ -528,6 +553,7 @@ begin
   end;
   if CurStep <> ssPostInstall then
     exit;
+  FilesInstalled := True;
   Log('Step: post install');
   if HubSetupPath <> '' then
     InstallHubNow;

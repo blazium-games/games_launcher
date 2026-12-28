@@ -373,3 +373,12 @@ def test_setup_starts_the_launcher_again_after_its_own_update():
     assert "if Arg = '/LAUNCH' then\n      LaunchParam := True;" in iss
     assert "Result := LauncherRunning or LaunchParam;" in iss
     assert "Flags: nowait runasoriginaluser; Check: StartLauncherAfterwards" in iss
+
+
+def test_a_setup_that_did_not_install_opens_the_launcher_again():
+    iss = _text("packaging/windows/blazium-games.iss")
+    code = iss.split("procedure DeinitializeSetup;", 1)[1].split("\nend;", 1)[0]
+    assert "if FilesInstalled or not StartLauncherAfterwards then" in code
+    assert "ExecAsOriginalUser(Launcher," in code and "ewNoWait" in code
+    # Set only after the files were copied.
+    assert iss.index("FilesInstalled := True;") > iss.index("if CurStep <> ssPostInstall then")

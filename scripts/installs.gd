@@ -184,6 +184,8 @@ func launch(game_uid: String) -> Dictionary:
 		return {"ok": false, "error": "Not installed"}
 	if is_running(game_uid):
 		return {"ok": true, "status": "running"}
+	if LauncherUpdates.setup_running():
+		return {"ok": false, "error": LauncherUpdates.SETUP_RUNS}
 	var check := _verified_launch(game_uid)
 	if not bool(check.get("ok", false)):
 		return check
@@ -1488,6 +1490,8 @@ func cancel_download(game_uid: String) -> void:
 
 
 func _claim_install(game_uid: String) -> Dictionary:
+	if LauncherUpdates.setup_running():
+		return {"ok": false, "error": LauncherUpdates.SETUP_RUNS}
 	if is_running(game_uid):
 		return {"ok": false, "error": "This game is running"}
 	if _installing.has(game_uid):

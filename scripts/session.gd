@@ -598,6 +598,21 @@ func search_games(query: String) -> Dictionary:
 	return payload(call_host("get_public_games", [query, "game", 1, 24]))
 
 
+## Use the same public route as get_public_games, without blocking input on the next page.
+## Do not keep search strings or snapshots of changing result sets in the store document cache.
+func catalog_page(query: String, page: int, size: int, done: Callable) -> void:
+	if ui_preview:
+		var rows: Array = _preview.search(query) if _preview != null else []
+		var start := (page - 1) * size
+		done.call_deferred({"games": rows.slice(start, start + size), "total": rows.size(),
+				"page": page, "total_pages": ceili(float(rows.size()) / size)})
+		return
+	var path := "/api/v1/public/games?type=game&page=%d&page_size=%d" % [page, size]
+	if query != "":
+		path += "&search=" + query.uri_encode()
+	Images.public_json(path, done, false)
+
+
 func remember_owner(game_uid: String, username: String) -> void:
 	var uid := game_uid.strip_edges()
 	var name := username.strip_edges().to_lower()

@@ -17,6 +17,14 @@ func profile() -> Dictionary:
 	return {"username": "sample_player", "display_name": "Sample Player"}
 
 
+func accounts() -> Array:
+	return [
+		{"uid": "sample-1", "username": "sample_player", "display_name": "Sample Player", "avatar_url": "", "active": true, "needs_sign_in": false},
+		{"uid": "sample-2", "username": "sample_studio", "display_name": "Sample Studio", "avatar_url": "", "active": false, "needs_sign_in": false},
+		{"uid": "sample-3", "username": "sample_with_a_really_long_account_name", "display_name": "", "avatar_url": "", "active": false, "needs_sign_in": true},
+	]
+
+
 func wallet() -> Dictionary:
 	return {"balance_cents": 2500, "credit_cents": 0, "available_cents": 2500}
 

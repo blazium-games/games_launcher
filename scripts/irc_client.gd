@@ -367,7 +367,11 @@ func sign_out() -> void:
 	_host = ""
 	_attempt = 0
 	_ping_sent_ms = 0
-	ChatStore.clear()
+	if Session.switching:
+		# The account stays on this computer, and so do its saved chats.
+		ChatStore.set_account("")
+	else:
+		ChatStore.clear()
 	note_disconnect()
 	_update_state()
 

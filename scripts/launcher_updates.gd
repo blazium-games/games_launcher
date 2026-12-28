@@ -157,10 +157,10 @@ func prompt_title(product: String) -> String:
 	return "%s Update Available" % str(PRODUCT_LABELS.get(product, product))
 
 
-func prompt_body(product: String, latest: String, current: String) -> String:
+func prompt_body(product: String, latest: String, current: String, ask: String = "Update now?") -> String:
 	var label := str(PRODUCT_LABELS.get(product, product))
 	var cur := current if not current.is_empty() else "(unknown)"
-	return "%s %s is available (current %s). Update now?" % [label, latest, cur]
+	return "%s %s is available (current %s). %s" % [label, latest, cur, ask]
 
 
 ## True when this computer's policy leaves launcher, blazium-cli and crash reporter updates to its administrator.
@@ -269,14 +269,15 @@ func _show_next() -> void:
 	var product := str(_pending.get("product", ""))
 	var cur := str(_pending.get("current_version", ""))
 	var latest := str(_pending.get("latest_version", ""))
-	var body := prompt_body(product, latest, cur)
+	var package := product == "launcher" and packaged_update_block(install_dir(), OS.get_name()) != ""
+	var body := prompt_body(product, latest, cur, GET_PACKAGE) if package else prompt_body(product, latest, cur)
 	if product == "launcher" and _launcher_includes_cli:
 		body += "\nThis launcher update includes the latest blazium-cli."
 	if product == "launcher" and _launcher_includes_crash_reporter:
 		body += "\nThis launcher update includes the latest Blazium Crash Reporter."
 	_ensure_dialog()
 	_dialog.title = prompt_title(product)
-	_dialog.ok_button_text = "Update"
+	_dialog.ok_button_text = "Open download page" if package else "Update"
 	_dialog.dialog_text = body
 	_dialog.dialog_autowrap = true
 	_dialog.popup_centered()
@@ -317,6 +318,7 @@ func _on_accepted() -> void:
 		"launcher":
 			var blocked := packaged_update_block(install_dir(), OS.get_name())
 			if blocked != "":
+				_open_app_page()
 				_last_summary = blocked
 				status_changed.emit(_last_summary)
 				_dismissed["launcher"] = true
@@ -656,13 +658,22 @@ func friendly_update_error(raw: String) -> String:
 			return "The update tool failed. Try again later."
 	return text
 
+## The .deb is in no package source, so "apt upgrade" does not find a new one. The person downloads it.
+const APP_PAGE := "https://blazium.games/app"
+const GET_PACKAGE := "Download the new .deb file from blazium.games/app and install it. Then start the launcher again."
+
+
 func packaged_update_block(exe_dir: String, os_name: String) -> String:
 	if os_name == "Windows":
 		return ""
 	var clean := exe_dir.replace("\\", "/")
 	if clean == "/opt/blazium/games" or clean.begins_with("/opt/blazium/games/"):
-		return "Update with your package manager"
+		return GET_PACKAGE
 	return ""
+
+
+func _open_app_page() -> void:
+	External.open(APP_PAGE)
 
 
 func update_quit_block(running: bool, installing: bool) -> String:

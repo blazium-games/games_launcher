@@ -676,6 +676,18 @@ func _sweep(installs: Node, session: Node, updates: Node, router: Node) -> void:
 			friend_calls += 1
 	check(friend_calls == 1, "friend checks do not fetch on every line")
 	check(session.friend_action_status({"success": false, "error": {"message": "no"}}, false).find("no") >= 0, "decline errors are shown")
+	# New releases also lists games that only play in the browser, each game once.
+	var released: Dictionary = session.join_releases({"os": "windows", "games": [{"uid": "native"}, {"uid": "both"}]}, {"games": [{"uid": "both"}, {"uid": "web"}]})
+	check(str((released["games"] as Array).map(func (g): return g["uid"])) == str(["native", "both", "web"]), "new releases joins native and browser games once")
+	check((session.join_releases({"games": []}, {"games": [{"uid": "web"}]})["games"] as Array).size() == 1, "new releases is not empty when every new game plays in the browser")
+	check((session.join_releases({"games": [{"uid": "native"}]}, {})["games"] as Array).size() == 1, "new releases keeps native games when the browser list fails")
+	session._host_log = []
+	session._scripted = {"get_shelf": {"success": true, "data": {"games": [{"uid": "a"}]}}}
+	check((session.shelf("new")["games"] as Array).size() == 1 and session._host_log.count("get_shelf") == 2, "new releases asks for this system and the browser")
+	session.shelf("community")
+	check(session._host_log.count("get_shelf") == 3, "other shelves ask once")
+	session._scripted = {}
+	session._host_log = []
 	# Home never opens on an empty hero while some shelf has games.
 	var main_script := load("res://scripts/main.gd")
 	var shelf_rows := [["New", [{"uid": "a"}, {"uid": "b"}]], ["Community", [{"uid": "c"}]]]

@@ -423,7 +423,7 @@ func _main_pages() -> void:
 	root.add_child(main)
 	await process_frame
 
-	check(not main._nav.has("home") and not main._nav.has("search") and not main._nav.has("wallet"), "the navigation hides Home and Wallet")
+	check(not main._nav.has("home") and not main._nav.has("search") and not main._nav.has("wallet"), "the navigation hides Home, Browse and Wallet")
 	check(main._nav.has("library") and main._nav.has("profile"), "the navigation keeps Library and Profile")
 	check(not main._chat_button.visible and not main._chat_state.visible, "the Chat button and chat state are hidden")
 	shell.show_page("home")

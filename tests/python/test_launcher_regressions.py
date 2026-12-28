@@ -365,3 +365,11 @@ def test_scripts_hold_no_replacement_characters():
     root = Path(__file__).resolve().parents[2] / "scripts"
     bad = [p.name for p in root.glob("*.gd") if "\ufffd" in p.read_text(encoding="utf-8")]
     assert bad == []
+
+
+def test_setup_starts_the_launcher_again_after_its_own_update():
+    iss = _text("packaging/windows/blazium-games.iss")
+    assert '"--launch"' in _text("scripts/launcher_updates.gd")
+    assert "if Arg = '/LAUNCH' then\n      LaunchParam := True;" in iss
+    assert "Result := LauncherRunning or LaunchParam;" in iss
+    assert "Flags: nowait runasoriginaluser; Check: StartLauncherAfterwards" in iss

@@ -221,6 +221,8 @@ func _ensure_dialog() -> void:
 		return
 	_dialog = ConfirmationDialog.new()
 	_dialog.size.x = 600
+	# The engine ignores the X of a window that has an exclusive window open.
+	_dialog.exclusive = false
 	_dialog.title = "Update Available"
 	_dialog.ok_button_text = "Update"
 	_dialog.get_ok_button().theme_type_variation = "FilledButton"

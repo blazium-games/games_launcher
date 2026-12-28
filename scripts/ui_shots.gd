@@ -113,6 +113,12 @@ func _flow(session: Node, shell: Node, confirm: Node, installs: Node) -> void:
 	shell.show_page("profile")
 	await _settle()
 	_save("profile")
+	var switcher: Node = root.get_node_or_null("Main/Accounts")
+	if switcher != null:
+		switcher.open()
+		await _settle()
+		_save("accounts")
+		switcher.close()
 	shell.install_game(session.preview_id("harbor"), "stable")
 	await _settle()
 	_save("install")

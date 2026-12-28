@@ -4,6 +4,7 @@ extends Control
 const Brand := preload("res://scripts/brand.gd")
 const StoreInfo := preload("res://scripts/store_info.gd")
 const Browse := preload("res://scripts/browse.gd")
+const Accounts := preload("res://scripts/accounts.gd")
 const LabPolicy := preload("res://scripts/lab_policy.gd")
 const CrashChoice := preload("res://scripts/crash_choice.gd")
 const MOD_RISK := "A mod can run code. It can do everything that the game can do on this computer, such as reading and deleting files. Use only mods from people you trust."
@@ -25,6 +26,8 @@ var _actions: HFlowContainer
 var _action_host: Node
 var _grids: Array = []
 var _browse: Browse
+var _accounts: Accounts
+var _account_button: Button
 var _return_to_browse := {}
 var _compact := false
 var _page: String = ""
@@ -105,6 +108,9 @@ func _ready() -> void:
 	_poll.wait_time = 3.0
 	_poll.timeout.connect(_tick_top_up)
 	add_child(_poll)
+	_accounts = Accounts.new()
+	_accounts.name = "Accounts"
+	add_child(_accounts)
 	Shell.navigate.connect(_show)
 	Shell.flash.connect(_note)
 	Session.login_url_ready.connect(_on_login_url)
@@ -114,6 +120,7 @@ func _ready() -> void:
 	# Chat status (connected, reconnecting, login failed) belongs to the Chat window, not to the store pages.
 	Installs.progress.connect(_on_install_progress)
 	Session.authenticated.connect(func () -> void:
+		_paint_account()
 		_show("home", {})
 		_offer_game_updates()
 	)
@@ -190,6 +197,12 @@ func _chrome() -> Control:
 		Shell.open_chat()
 	)
 	bar.add_child(_chat_button)
+	_account_button = Brand.button("", "NavLink")
+	_account_button.name = "AccountButton"
+	_account_button.custom_minimum_size = Vector2(40, 40)
+	_account_button.pressed.connect(func () -> void: _accounts.open())
+	bar.add_child(_account_button)
+	_paint_account()
 	# With chat turned off there is no Chat button and no connection state to show.
 	_chat_state.visible = not LabPolicy.chat_disabled()
 	_chat_button.visible = not LabPolicy.chat_disabled()
@@ -205,6 +218,19 @@ func _chrome() -> Control:
 	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	wrap.add_child(rule)
 	return wrap
+
+
+## The picture at the top right opens the account switcher. An older host has none.
+func _paint_account() -> void:
+	_account_button.visible = Session.accounts_supported()
+	for child in _account_button.get_children():
+		_account_button.remove_child(child)
+		child.queue_free()
+	var name := Session.text_of(Session.profile.get("username", ""))
+	_account_button.tooltip_text = "Switch accounts" if name == "" else "%s: switch accounts" % name
+	var picture := Accounts.avatar(name, Session.text_of(Session.profile.get("avatar_url", "")))
+	picture.position = Vector2(4, 4)
+	_account_button.add_child(picture)
 
 
 func _on_unread(total: int) -> void:
@@ -447,6 +473,14 @@ func _on_login_state(state: int, error: String) -> void:
 	# A failure shows the sign-in page wherever the person is. Progress only redraws the page they
 	# are already on, so the link, the code and the buttons always match what the host is doing.
 	var failed := Session.login_failure_text(state, error) != "" or Session.login_error != ""
+	if Session.is_authenticated():
+		# Adding an account was cancelled, or its link ran out while the person did something else.
+		if failed and _page != "login":
+			Session.cancel_login()
+			return
+		if state == 0 and _page == "login":
+			_show("home", {})
+			return
 	if _page == "login" or failed:
 		_show("login", {})
 
@@ -561,6 +595,15 @@ func _login() -> void:
 		big.autowrap_mode = TextServer.AUTOWRAP_OFF
 		big.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		box.add_child(big)
+	if not bool(view["cancel"]) and not Session.is_authenticated() and not Session.accounts().is_empty():
+		var kept := Accounts.rows(func (problem: String) -> void:
+			if _page == "login" and not Session.is_authenticated():
+				_show("login", {})
+			if problem != "":
+				_note(problem)
+		)
+		kept.custom_minimum_size = Vector2(380, 0)
+		box.add_child(kept)
 	var sign_row := HBoxContainer.new()
 	sign_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	sign_row.add_theme_constant_override("separation", 8)
@@ -616,7 +659,11 @@ func _shared_computer_option(box: VBoxContainer, sign_in: Button, crashes: VBoxC
 		sign_in.disabled = false
 		if enabled:
 			Session.forget_account_memory(true)
+			Session.forget_accounts()
 			CrashChoice.choose(false)
+		else:
+			Session.keep_accounts(true)
+		_paint_account()
 		CrashChoice.refresh(crashes)
 		hint.text = _shared_hint(false, enabled)
 	)
@@ -626,7 +673,7 @@ func _shared_hint(managed: bool, enabled: bool) -> String:
 	if LabPolicy.choice_failed():
 		return "Could not save. Check folder permissions and select the box again."
 	if not enabled:
-		return "Select to sign out when the launcher closes."
+		return "Select to sign out when the launcher closes." if Session.accounts().is_empty() else "Select to sign out all accounts here now, and again when the launcher closes."
 	var reason := "Set by your administrator." if managed else "Stays on until you uncheck it."
 	return "%s Closing the launcher signs you out here. Sign out of your browser separately." % reason
 
@@ -825,6 +872,12 @@ func _profile() -> void:
 			if LauncherUpdates:
 				LauncherUpdates.check_and_prompt(true)
 		)
+	if Session.accounts_supported():
+		var change := _press("Switch accounts", "Button", func () -> void:
+			_accounts.open()
+		)
+		change.name = "SwitchAccountsButton"
+		_body.add_child(change)
 	var sign_out := _press("Sign out", "Button", func () -> void:
 		Session.sign_out()
 	)

@@ -1215,6 +1215,7 @@ func forget_account_memory(keep_pending_link: bool = false) -> void:
 	_library_live = false
 	_library_saved_at = 0
 	_free_games = {}
+	_managed = {}
 	_purchase_keys = {}
 	_purchase_flight = {}
 	_friend_names = {}

@@ -143,6 +143,7 @@ func _run() -> void:
 	# Switching: nothing of the old account is left, and its saved chats stay on disk.
 	session._titles = {"secret": "Private game"}
 	session._purchase_keys = {"game": "key"}
+	session._managed = {"game": true}
 	session.write_library_cache({"library": [{"game_uid": "x", "name": "Anna's game"}]}, int(Time.get_unix_time_from_system()))
 	chats.set_account("anna")
 	chats.want_game("11111111-2222-4333-8444-555555555555")
@@ -154,7 +155,7 @@ func _run() -> void:
 	check(host.active == "b" and session.profile["username"] == "ben", "the second account is active")
 	check(main._page == "home" and not dialog.visible, "switching opens Home")
 	check(main._account_button.tooltip_text.begins_with("ben"), "the picture follows the account")
-	check(session._titles.is_empty() and session._purchase_keys.is_empty() and not FileAccess.file_exists(session.library_cache_path()), "nothing of the first account is reused")
+	check(session._titles.is_empty() and session._purchase_keys.is_empty() and session._managed.is_empty() and not FileAccess.file_exists(session.library_cache_path()), "nothing of the first account is reused")
 	check(chats.account() != "anna" and chats.wanted_games().is_empty() and FileAccess.file_exists(chat_file), "the first account's chat is closed and kept")
 
 	# A running game keeps its account.

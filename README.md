@@ -15,7 +15,7 @@
 
 The desktop app for [Blazium Games](https://blazium.games). Sign in once, and it keeps every game you own or downloaded for free in one library: it installs them, keeps them up to date and starts them. Friends, chat and game invites are built in, and `blazium://` links on the website open straight in the app.
 
-It runs on Windows 10 and 11 (64-bit) and on Linux (x86_64, `.deb`). It is free, it updates itself, and you don't need an account to download it.
+It runs on Windows 10 and 11 (64-bit) and on Linux (x86_64). Linux downloads are a `.deb` and a portable AppImage. It is free, it updates itself, and you don't need an account to download it.
 
 > This is the app for **playing** games. To make games with the Blazium Engine, you want [Blazium Hub](https://github.com/blazium-games/blazium-hub) instead. The two install side by side.
 
@@ -47,7 +47,7 @@ It also:
 
 1. Go to [blazium.games/app](https://blazium.games/app). It shows the current version, file names, sizes and checksums.
 2. **Windows:** run the signed setup, `BlaziumLauncher-Setup-<version>.exe`.
-   **Linux:** `sudo apt install ./blazium-games_<version>_amd64.deb`
+   **Linux:** `sudo apt install ./blazium-games_<version>_amd64.deb`, or download `BlaziumLauncher-<version>-x86_64.AppImage`, run `chmod +x` on it, and start it. The AppImage does not need root.
 3. Open Blazium Games and sign in.
 
 There is no macOS or arm64 build. Once installed, the app updates itself.
@@ -70,7 +70,7 @@ Desktop player for [Blazium Games](https://blazium.games). It installs and plays
 
 
 
-Download BlaziumLauncher from [blazium.games/app](https://blazium.games/app). That page shows the version, filenames, sizes, and checksums from the launcher catalog. Windows 10 or 11, 64-bit: run the signed setup. The program is `BlaziumLauncher.exe` at `{autopf}\Blazium\Games`, with `crash_reporter.exe` beside it. `blazium-cli` and `chauffeur` live in `{autopf}\Blazium`, next to `Engine` (BlaziumHub). Crash reports go to `https://crash.blazium.app/v1/reports`. Linux is the Debian package `blazium-games_<version>_amd64.deb` (installs to `/opt/blazium/games` with `sudo apt install ./blazium-games_<version>_amd64.deb`). There is no arm64 or macOS build. An installed app updates itself from the catalog.
+Download BlaziumLauncher from [blazium.games/app](https://blazium.games/app). That page shows the version, filenames, sizes, and checksums from the launcher catalog. Windows 10 or 11, 64-bit: run the signed setup. The program is `BlaziumLauncher.exe` at `{autopf}\Blazium\Games`, with `crash_reporter.exe` beside it. `blazium-cli` and `chauffeur` live in `{autopf}\Blazium`, next to `Engine` (BlaziumHub). Crash reports go to `https://crash.blazium.app/v1/reports`. Linux is the Debian package `blazium-games_<version>_amd64.deb` (installs to `/opt/blazium/games` with `sudo apt install ./blazium-games_<version>_amd64.deb`) and the portable `BlaziumLauncher-<version>-x86_64.AppImage`. There is no arm64 or macOS build. An installed app updates itself from the catalog. The catalog lists the `.deb` before the AppImage, and `blazium-cli update apply --product launcher` installs that `.deb`.
 
 The release job also publishes the installers to `https://cdn.blazium.online/launcher/<version>/` and the catalog to `https://cdn.blazium.online/launcher/launcher.json`. The launcher, its installer and chauffeur come from the games CDN, `cdn.blazium.online`. BlaziumHub, `blazium-cli` and `crash_reporter` come from the engine CDN, `cdn.blazium.app`. `blazium-cli update` reads the games CDN catalog first and falls back to the `launcher.json` on the GitHub release. The upload uses the `DO_ACCESS_KEY`, `DO_SECRET_KEY`, `DO_SPACE_NAME` and `DO_SPACE_REGION` secrets from the `production` environment, so it waits for an approval.
 
@@ -108,7 +108,7 @@ python3 ci/templates_pin.py pin --tag <templates tag> --dir <download dir> <edit
 
 #### Forks and pull requests
 
-The launcher source is public, but the export templates are not. They come from private `games_module` releases, and the export job needs the `GAMES_MODULE_READ_TOKEN` secret. The `check` job (env example, packaging files, Python and Godot tests) runs for everyone, including forks. The `export`, `package-*` and `release` jobs run only on `main` in this repository, so a fork cannot produce a signed installer. Run the project from the Blazium editor to develop locally.
+The launcher source is public, but the export templates are not. They come from private `games_module` releases. Pushes in this repository use the `GAMES_MODULE_READ_TOKEN` secret to download that release for the editor tests. A pull request from a fork does not receive the secret, so those tests are skipped there and the other Python checks still run. The `export`, `package-*` and `release` jobs run only on `main` in this repository, so a fork cannot produce a signed installer. Run the project from the Blazium editor to develop locally.
 
 ### Licenses and notices
 

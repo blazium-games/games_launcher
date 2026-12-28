@@ -41,6 +41,9 @@ jobs:
           test -f scenes/chat_window.tscn
           test -f packaging/windows/blazium-games.iss
           test -f packaging/linux/nfpm.yaml
+          test -f packaging/linux/build_appimage.sh
+          test -f packaging/linux/appimage/blazium-games.desktop
+          test -f packaging/linux/appimage/blazium-games.png
           grep -q 'B1A21E00-6A4E-4C3A-9F10-6A7E1A0C4D21' packaging/windows/blazium-games.iss
           grep -q '39220' project.godot
           grep -q 'crash_reporter/endpoint="https://api.blazium.online/api/v1/public/crashes"' project.godot
@@ -62,8 +65,14 @@ jobs:
             sudo apt-get install -y libasound2t64
           fi
           python3 -m pip install --user pytest || python3 -m pip install --break-system-packages pytest
-          python3 -m pytest -q tests/python
-          python3 ci/run_godot_tests.py
+          # Fork pull requests do not receive this secret, and games_module is private.
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "GAMES_MODULE_READ_TOKEN is not available. Skipping tests that download the editor."
+            BLAZIUM_SKIP_ENGINE_TESTS=1 python3 -m pytest -q tests/python
+          else
+            python3 -m pytest -q tests/python
+            python3 ci/run_godot_tests.py
+          fi
 
   export:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -540,6 +549,17 @@ jobs:
           "${nfpm_dir}"/nfpm package --config nfpm.generated.yaml --packager deb --target "${GITHUB_WORKSPACE}/dist/blazium-games_${VERSION}_amd64.deb"
           cd "${GITHUB_WORKSPACE}"
           test -f "dist/blazium-games_${VERSION}_amd64.deb"
+      - name: Build AppImage
+        if: steps.linux-export.outcome == 'success'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y patchelf
+          chmod +x packaging/linux/build_appimage.sh packaging/linux/appimage/AppRun
+          packaging/linux/build_appimage.sh \
+            --source export \
+            --version "$VERSION" \
+            --output "dist/BlaziumLauncher-${VERSION}-x86_64.AppImage"
       - name: Install, upgrade and remove the deb in a clean container
         if: steps.linux-export.outcome == 'success'
         run: |
@@ -559,13 +579,20 @@ jobs:
           umask 077
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
           gpg --detach-sign --armor "dist/blazium-games_${VERSION}_amd64.deb"
+          gpg --detach-sign --armor "dist/BlaziumLauncher-${VERSION}-x86_64.AppImage"
       - name: Record templates provenance
         if: steps.linux-export.outcome == 'success'
         run: |
           set -euo pipefail
-          installers=(dist/blazium-games_${VERSION}_amd64.deb)
-          if [ -f dist/blazium-games_${VERSION}_amd64.deb.asc ]; then
-            installers+=(dist/blazium-games_${VERSION}_amd64.deb.asc)
+          installers=(
+            "dist/blazium-games_${VERSION}_amd64.deb"
+            "dist/BlaziumLauncher-${VERSION}-x86_64.AppImage"
+          )
+          if [ -f "dist/blazium-games_${VERSION}_amd64.deb.asc" ]; then
+            installers+=("dist/blazium-games_${VERSION}_amd64.deb.asc")
+          fi
+          if [ -f "dist/BlaziumLauncher-${VERSION}-x86_64.AppImage.asc" ]; then
+            installers+=("dist/BlaziumLauncher-${VERSION}-x86_64.AppImage.asc")
           fi
           python3 ci/templates_pin.py record --file export/BlaziumLauncher \
             --editor blazium.linuxbsd.editor.x86_64 \
@@ -619,11 +646,12 @@ jobs:
           repo = os.environ["GITHUB_REPOSITORY"]
           base = f"https://github.com/{repo}/releases/download/{tag}"
           mapping = [
-              (f"BlaziumLauncher-Setup-{version}.exe", "windows", "x86_64"),
-              (f"blazium-games_{version}_amd64.deb", "linux", "x86_64"),
+              (f"BlaziumLauncher-Setup-{version}.exe", "windows", "x86_64", "exe"),
+              (f"blazium-games_{version}_amd64.deb", "linux", "x86_64", "deb"),
+              (f"BlaziumLauncher-{version}-x86_64.AppImage", "linux", "x86_64", "appimage"),
           ]
           downloads = []
-          for name, platform, arch in mapping:
+          for name, platform, arch, kind in mapping:
               path = dist / name
               if not path.is_file():
                   continue
@@ -631,6 +659,7 @@ jobs:
               downloads.append({
                   "platform": platform,
                   "arch": arch,
+                  "format": kind,
                   "filename": name,
                   "download_url": f"{base}/{name}",
                   "sha256": hashlib.sha256(data).hexdigest(),
@@ -832,4 +861,4 @@ jobs:
           }
 
           upload_one windows "$(find dist -maxdepth 1 -type f -name '*.exe' | head -n1 || true)"
-          upload_one linux "$(find dist -maxdepth 1 -type f \( -name '*.deb' -o -name '*.AppImage' \) | head -n1 || true)"
+          upload_one linux "$(find dist -maxdepth 1 -type f -name '*.deb' | head -n1 || true)"

@@ -19,11 +19,29 @@ from typing import Any
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
-def expected_installers(version: str) -> dict[tuple[str, str], str]:
-    return {
-        ("windows", "x86_64"): f"BlaziumLauncher-Setup-{version}.exe",
-        ("linux", "x86_64"): f"blazium-games_{version}_amd64.deb",
-    }
+def package_format(filename: str) -> str:
+    """The catalog format for one installer filename. Empty when the name is not a known package."""
+    lower = filename.lower()
+    if lower.endswith(".deb"):
+        return "deb"
+    if lower.endswith(".appimage"):
+        return "appimage"
+    if lower.endswith(".exe"):
+        return "exe"
+    return ""
+
+
+def expected_installers(version: str) -> list[tuple[str, str, str]]:
+    """Installers a release must publish, in the order clients should try them.
+
+    The Debian package stays ahead of the AppImage. blazium-cli update apply installs the
+    first Linux download, and that command runs a .deb.
+    """
+    return [
+        ("windows", "x86_64", f"BlaziumLauncher-Setup-{version}.exe"),
+        ("linux", "x86_64", f"blazium-games_{version}_amd64.deb"),
+        ("linux", "x86_64", f"BlaziumLauncher-{version}-x86_64.AppImage"),
+    ]
 
 
 def check(doc: dict[str, Any], version: str, dist: Path | None = None) -> list[str]:
@@ -38,18 +56,25 @@ def check(doc: dict[str, Any], version: str, dist: Path | None = None) -> list[s
     downloads = entry.get("downloads")
     if not isinstance(downloads, list) or not downloads:
         return problems + ["the version lists no downloads"]
-    seen: dict[tuple[str, str], dict[str, Any]] = {}
+    seen: dict[str, dict[str, Any]] = {}
     for item in downloads:
         if isinstance(item, dict):
-            seen[(str(item.get("platform", "")), str(item.get("arch", "")))] = item
-    for key, filename in expected_installers(version).items():
-        label = "/".join(key)
-        item = seen.get(key)
+            seen[str(item.get("filename", ""))] = item
+    linux_names = [name for platform, _arch, name in expected_installers(version) if platform == "linux"]
+    listed_linux = [str(item.get("filename", "")) for item in downloads if isinstance(item, dict) and item.get("platform") == "linux"]
+    if linux_names and listed_linux and listed_linux[0] != linux_names[0]:
+        problems.append(f"linux: first download is {listed_linux[0]!r}, expected the .deb {linux_names[0]!r}")
+    for platform, arch, filename in expected_installers(version):
+        label = f"{platform}/{arch}"
+        item = seen.get(filename)
         if item is None:
-            problems.append(f"{label}: no download listed")
+            problems.append(f"{label}: no download listed for {filename}")
             continue
-        if item.get("filename") != filename:
-            problems.append(f"{label}: filename is {item.get('filename')!r}, expected {filename!r}")
+        if item.get("platform") != platform or item.get("arch") != arch:
+            problems.append(f"{label}: {filename} is listed as {item.get('platform')}/{item.get('arch')}")
+        kind = package_format(filename)
+        if item.get("format") != kind:
+            problems.append(f"{label}: format is {item.get('format')!r}, expected {kind!r}")
         digest = str(item.get("sha256", "")).strip().lower()
         if not HEX64.match(digest):
             problems.append(f"{label}: sha256 is missing or not 64 hex digits")

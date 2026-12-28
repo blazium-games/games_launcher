@@ -18,11 +18,11 @@ VERSION = "1.2.3"
 
 def _make(tmp_path: Path) -> dict:
     downloads = []
-    for (platform, arch), name in cat.expected_installers(VERSION).items():
+    for platform, arch, name in cat.expected_installers(VERSION):
         data = name.encode()
         (tmp_path / name).write_bytes(data)
         downloads.append({
-            "platform": platform, "arch": arch, "filename": name,
+            "platform": platform, "arch": arch, "filename": name, "format": cat.package_format(name),
             "download_url": f"https://cdn.blazium.online/launcher/{VERSION}/{name}",
             "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
         })
@@ -54,7 +54,15 @@ def test_the_wrong_latest_and_a_wrong_name_are_named(tmp_path: Path) -> None:
     assert any("latest is" in p for p in cat.check(doc, VERSION, tmp_path))
     doc = copy.deepcopy(_make(tmp_path))
     doc["versions"][VERSION]["downloads"][0]["filename"] = "other.exe"
-    assert any("filename is" in p for p in cat.check(doc, VERSION, tmp_path))
+    problems = cat.check(doc, VERSION, tmp_path)
+    assert any("no download listed" in p and "BlaziumLauncher-Setup-1.2.3.exe" in p for p in problems)
+
+
+def test_the_appimage_cannot_replace_the_deb_as_the_first_linux_download(tmp_path: Path) -> None:
+    doc = _make(tmp_path)
+    downloads = doc["versions"][VERSION]["downloads"]
+    downloads[1], downloads[2] = downloads[2], downloads[1]
+    assert any("first download" in p and ".deb" in p for p in cat.check(doc, VERSION, tmp_path))
 
 
 def test_the_command_line_fails_on_a_bad_catalog(tmp_path: Path) -> None:

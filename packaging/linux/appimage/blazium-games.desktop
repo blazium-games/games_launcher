@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=BlaziumLauncher
+Comment=Install, update and play your Blazium Games library
+Exec=BlaziumLauncher %u
+Icon=blazium-games
+Terminal=false
+Categories=Game;
+MimeType=x-scheme-handler/blazium;
+StartupNotify=true

@@ -254,6 +254,10 @@ class RunnerModuleTests(unittest.TestCase):
 
 
 @unittest.skipUnless(hasattr(os, "geteuid"), "needs a POSIX system with sudo to run as the nobody account")
+@unittest.skipIf(
+    os.environ.get("BLAZIUM_SKIP_ENGINE_TESTS") == "1",
+    "games_module is private and this run has no read token",
+)
 class ForeignListenerTests(unittest.TestCase):
     godot: Path
     port: int

@@ -589,7 +589,28 @@ func shelf(kind: String) -> Dictionary:
 	if ui_preview and _preview != null:
 		return _preview.shelf(kind)
 	var os_name := "windows" if OS.get_name() == "Windows" else "linux"
-	return payload(call_host("get_shelf", [kind, os_name, 24]))
+	var native := payload(call_host("get_shelf", [kind, os_name, 24]))
+	if kind != "new":
+		return native
+	return join_releases(native, payload(call_host("get_shelf", [kind, "web", 24])))
+
+
+## New releases for this system, then the ones that play in the browser. Asking for one system alone
+## leaves browser games out, and the list was empty when every new game was one.
+static func join_releases(native: Dictionary, web: Dictionary) -> Dictionary:
+	var games: Array = []
+	var seen := {}
+	for source in [native, web]:
+		var rows = source.get("games", [])
+		if not rows is Array:
+			continue
+		for row in rows:
+			if row is Dictionary and not seen.has(str(row.get("uid", ""))):
+				seen[str(row.get("uid", ""))] = true
+				games.append(row)
+	var joined := native.duplicate()
+	joined["games"] = games
+	return joined
 
 
 func search_games(query: String) -> Dictionary:

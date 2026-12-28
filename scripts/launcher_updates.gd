@@ -252,6 +252,9 @@ func _show_next() -> void:
 	_dialog.dialog_text = body
 	_dialog.dialog_autowrap = true
 	_dialog.popup_centered()
+	# Windows keeps only an exclusive window in front of its parent. Ask the system for that alone.
+	if not _dialog.is_embedded():
+		DisplayServer.window_set_exclusive(_dialog.get_window_id(), true)
 
 
 func _on_declined() -> void:

@@ -628,6 +628,10 @@ func browser_instead(rows: Variant, host_os: String) -> bool:
 
 ## True when nothing can be downloaded here and a web build can be played.
 func plays_in_browser(listing: Dictionary) -> bool:
+	return not LabPolicy.store_hidden() and _browser_only(listing)
+
+
+func _browser_only(listing: Dictionary) -> bool:
 	return str(pick_download(listing, "", os_name())["file_uid"]) == "" and browser_instead(listing.get("files", []), os_name())
 
 
@@ -636,16 +640,28 @@ func plays_in_browser(listing: Dictionary) -> bool:
 func no_download_text(listing: Dictionary, channel: String = "") -> String:
 	if listing_failure_text(listing) != "" or pick_listed_file(listing, channel) != "":
 		return ""
-	if plays_in_browser(listing):
-		return BROWSER_TEXT
+	if _browser_only(listing):
+		return LabPolicy.STORE_OFF if LabPolicy.store_hidden() else BROWSER_TEXT
 	return missing_text(channel, listing.get("files", []), os_name())
 
 
+## A bare player URL has no browser session. The store checks the viewer and starts
+## the session when they choose Play. Never put the launcher's credentials in a link.
 func browser_url(game_uid: String) -> String:
 	var uid := game_uid.strip_edges()
-	if uid == "":
+	if uid == "" or LabPolicy.store_hidden():
 		return ""
-	return "https://%s.play.blazium.online/" % uid
+	var row := Session.library_row(uid)
+	var owner := Session.overview_text(row, ["developer", "username"])
+	var slug := Session.overview_text(row, ["vanity_name"])
+	if owner.is_empty():
+		owner = Session.owner_name(uid)
+	if owner.is_empty():
+		var details := Session.overview(uid)
+		owner = Session.overview_text(details, ["username", "developer"])
+		slug = Session.overview_text(details, ["vanity_name"])
+	var page := Session.store_url({"username": owner, "vanity_name": uid if slug.is_empty() else slug})
+	return "https://blazium.games/library" if page.is_empty() else page + "#play"
 
 
 func pick_file(game_uid: String, channel: String) -> String:

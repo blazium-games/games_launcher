@@ -171,6 +171,9 @@ func _pages() -> void:
 
 	# Installed on alpha, and the link names no channel.
 	_installed("a", "alpha")
+	_service("preview", "alpha", _listing("alpha", [_file("a", "alpha")]))
+	main._show("library", {})
+	check(_has_button("Play") and _text().contains("Alpha access"), "an installed alpha with an active seat keeps Play")
 	_service("preview", "alpha", _listing("alpha", [_file("a2", "alpha"), _file("s", "stable")]))
 	main._show("install_prompt", {"uid": GAME, "channel": ""})
 	check(_text().contains("alpha channel") and not _text().contains("stable"), "an update names the installed channel")

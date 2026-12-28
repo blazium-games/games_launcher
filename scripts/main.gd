@@ -1221,7 +1221,7 @@ func _install(uid: String, channel: String) -> void:
 		_note(Installs.no_download_text(listing, channel))
 		if Installs.plays_in_browser(listing):
 			_action("Play in your browser", func () -> void:
-				External.open(Installs.browser_url(uid))
+				_open_store_page(Installs.browser_url(uid))
 			)
 		return
 	var name := Session.display_name(Session.game_title(uid), uid)
@@ -1348,7 +1348,7 @@ func _install_prompt(uid: String, channel: String) -> void:
 		_body.add_child(_line(missing))
 		if Installs.plays_in_browser(listing):
 			_action("Play in your browser", func () -> void:
-				External.open(Installs.browser_url(uid))
+				_open_store_page(Installs.browser_url(uid))
 			)
 		return
 	# Without a list there is no channel to name. The install says what went wrong.
@@ -1432,7 +1432,7 @@ func _play(uid: String) -> void:
 	var offer := Installs.offer_for(uid)
 	if state == "stopped" and in_browser:
 		_action("Play in your browser", func () -> void:
-			External.open(Installs.browser_url(uid))
+			_open_store_page(Installs.browser_url(uid))
 		)
 	elif state == "stopped" and missing == "":
 		_action("Install", func () -> void:
@@ -2113,7 +2113,7 @@ func _owned_row(row: Dictionary) -> void:
 	actions.add_theme_constant_override("separation", 8)
 	if in_browser:
 		actions.add_child(_press("Play in your browser", "PrimaryButton", func () -> void:
-			External.open(Installs.browser_url(uid))
+			_open_store_page(Installs.browser_url(uid))
 		))
 	elif state == "stopped" and missing == "":
 		actions.add_child(_press("Install", "PrimaryButton", func () -> void:

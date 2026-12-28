@@ -42,6 +42,7 @@ func _run() -> void:
 	session.use_library_cache_for_tests(cache)
 	session.use_host_for_tests(host)
 	var manager := {"game_uid": GAME, "name": "Test build", "source": "developer",
+			"developer": "OurStudio", "vanity_name": "build one",
 			"owned": false, "license_uid": "", "can_manage": true}
 	var paid := {"game_uid": PAID, "name": "Bought", "source": "purchase",
 			"owned": true, "license_uid": "license", "can_manage": true}
@@ -63,6 +64,8 @@ func _run() -> void:
 	check(not session.owns(GAME) and session.owns(PAID), "only the purchased game counts as a purchase")
 	check(session.team_access(GAME) and not session.team_access(PAID), "team-only and paid access are distinct")
 	check(session.owned_games() == [paid], "team-only builds stay out of friend invitation pickers")
+	check(installs.browser_url(GAME) == "https://ourstudio.blazium.games/build%20one#play", "a team game opens the encoded store page")
+	check(installs.browser_url(PAID) == "https://blazium.games/library", "a missing owner falls back to the library")
 	var snapshot: Dictionary = session.listing(GAME)
 	check(snapshot.team_access and not snapshot.owned and not snapshot.may_write, "team access alone does not qualify for a review")
 	check(installs.pick_listed_file(listing, "") == "current", "a visible manager build can be installed")

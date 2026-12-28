@@ -430,6 +430,9 @@ func _main_pages() -> void:
 	check(main._page == "library", "Home opens the library")
 	shell.show_page("wallet")
 	check(main._page == "notice" and main._status.text == LabPolicy.WALLET_OFF, "the wallet page says it is off")
+	var web_only := {"files": [{"file_uid": "web", "os": "web", "channel": "stable", "downloadable": true}]}
+	check(not installs.plays_in_browser(web_only) and installs.browser_url(uid_paid).is_empty(), "a hidden store cannot be opened through a web build")
+	check(installs.no_download_text(web_only) == LabPolicy.STORE_OFF, "a web-only title explains the lab restriction")
 	shell.show_search("harbor")
 	check(main._page == "notice" and main._status.text == LabPolicy.STORE_OFF, "the search page says the store is off")
 	shell.show_checkout(uid_paid)

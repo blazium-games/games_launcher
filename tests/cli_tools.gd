@@ -100,4 +100,6 @@ func _status() -> void:
 	check(str(status["state"]) in ["ready", "broken", "user_copy_only", "missing"], "cli_status state is one of the known words")
 	check(updates.cli_lines(status).size() >= 2, "the panel has something to say")
 	check(updates.cli_lines({"state": "missing"})[0].contains("not installed"), "a missing tool says so")
+	updates._ensure_dialog()
+	check(not updates._dialog.exclusive, "the launcher's window can be closed while an update question is open")
 	check(updates.friendly_update_error(updates.CLI_MISSING + "x").contains("Command line tools"), "the missing-tool message points at the panel")

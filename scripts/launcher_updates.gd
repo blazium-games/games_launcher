@@ -221,6 +221,8 @@ func _ensure_dialog() -> void:
 		return
 	_dialog = ConfirmationDialog.new()
 	_dialog.size.x = 600
+	# The engine ignores the X of a window that has an exclusive window open.
+	_dialog.exclusive = false
 	_dialog.title = "Update Available"
 	_dialog.ok_button_text = "Update"
 	_dialog.get_ok_button().theme_type_variation = "FilledButton"
@@ -250,6 +252,9 @@ func _show_next() -> void:
 	_dialog.dialog_text = body
 	_dialog.dialog_autowrap = true
 	_dialog.popup_centered()
+	# Windows keeps only an exclusive window in front of its parent. Ask the system for that alone.
+	if not _dialog.is_embedded():
+		DisplayServer.window_set_exclusive(_dialog.get_window_id(), true)
 
 
 func _on_declined() -> void:

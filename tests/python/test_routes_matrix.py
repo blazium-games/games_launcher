@@ -104,7 +104,7 @@ def _run_entries() -> list[str]:
 
 
 def test_repair_restarts_a_launcher_it_closed() -> None:
-    restarts = [line for line in _run_entries() if "Check: LauncherWasRunning" in line]
+    restarts = [line for line in _run_entries() if "Check: StartLauncherAfterwards" in line]
     assert len(restarts) == 1, "one [Run] entry starts the launcher again after a repair"
     restart = restarts[0]
     assert "skipifsilent" not in restart, "a silent repair must restart it too"
@@ -113,7 +113,7 @@ def test_repair_restarts_a_launcher_it_closed() -> None:
     # The check is set where the launcher is closed, and an uninstall never starts it again.
     assert "LauncherRunning := StopRunningLauncher;" in ISS
     remote_guard = ISS.split("'--ensure-launcher-remote'", 1)[0].rsplit("if ", 1)[1]
-    assert "not LauncherRunning" in remote_guard
+    assert "not StartLauncherAfterwards" in remote_guard
     uninstall = ISS.split("function InitializeUninstall", 1)[1].split("end;", 1)[0]
     assert "LauncherRunning" not in uninstall
     assert all("{app}" in line for line in restarts)

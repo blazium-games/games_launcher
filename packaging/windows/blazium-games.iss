@@ -9,6 +9,9 @@
 ; /INSTALLHUB downloads BlaziumHub from https://cdn.blazium.app/hub/hub.json.
 ; This setup runs elevated, so it only starts a hub setup that was downloaded into
 ; {tmp} against a pinned sha256 and then checked by select_hub.ps1.
+; /LAUNCH starts the launcher after the install. The launcher's own update passes it, because
+; the launcher closes itself and may be gone before this setup looks for it. A silent install
+; without it starts the launcher only when this setup had to close it.
 ;
 ; The wizard always says what it is doing. The Hub download has its own page with a
 ; progress bar and a Cancel button, every later step sets the status line, and the
@@ -91,7 +94,7 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: no
 ; A repair or upgrade closes a running launcher so its files can be replaced. Start it again, in
 ; silent runs too, so the player is not left without it. Not skipifsilent: that is the point.
 ; A second start from the entry above is harmless; the launcher allows one instance.
-Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: LauncherWasRunning
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: StartLauncherAfterwards
 
 [Code]
 const
@@ -100,6 +103,7 @@ const
 
 var
   LauncherRunning: Boolean;
+  LaunchParam: Boolean;
   SkipProtocol: Boolean;
   CliWasPresent: Boolean;
   HubParam: Boolean;
@@ -261,9 +265,9 @@ end;
 const
   LauncherFoundExit = 10;
 
-function LauncherWasRunning: Boolean;
+function StartLauncherAfterwards: Boolean;
 begin
-  Result := LauncherRunning;
+  Result := LauncherRunning or LaunchParam;
 end;
 
 function StopRunningLauncher: Boolean;
@@ -438,6 +442,7 @@ var
 begin
   Result := True;
   LauncherRunning := False;
+  LaunchParam := False;
   SkipProtocol := False;
   HubParam := False;
   HubSetupPath := '';
@@ -453,8 +458,10 @@ begin
       SkipProtocol := True;
     if Arg = '/INSTALLHUB' then
       HubParam := True;
+    if Arg = '/LAUNCH' then
+      LaunchParam := True;
   end;
-  Log('Options: /NOCLI=' + IntToStr(Ord(SkipProtocol)) + ' /INSTALLHUB=' + IntToStr(Ord(HubParam)));
+  Log('Options: /NOCLI=' + IntToStr(Ord(SkipProtocol)) + ' /INSTALLHUB=' + IntToStr(Ord(HubParam)) + ' /LAUNCH=' + IntToStr(Ord(LaunchParam)));
 end;
 
 // Runs before any file is copied, so a failed or cancelled download changes nothing.
@@ -549,10 +556,10 @@ begin
     RegWriteStringValue(HKCR, 'blazium\shell\open\command', '', '"' + ExpandConstant('{app}\{#MyAppExeName}') + '" "%1"');
   end;
   // No wait. The first start of an unsigned or unknown program can take a long time on a
-  // machine that scans new files, and the installer must not sit silent behind it. When Setup
-  // already closed a running launcher, [Run] restarts it immediately, so skip the one-shot
+  // machine that scans new files, and the installer must not sit silent behind it. When [Run]
+  // starts the launcher right after this anyway, skip the one-shot
   // remote bootstrap here to avoid racing its mcp_token write.
-  if not LauncherRunning then
+  if not StartLauncherAfterwards then
   begin
     Log('Step: starting the launcher once, without waiting');
     SetStatus('Starting BlaziumLauncher once to create its local settings.');

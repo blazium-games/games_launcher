@@ -10,6 +10,35 @@ permissions:
   contents: read
 
 jobs:
+  full-tests:
+    if: github.ref == 'refs/heads/try/next-launcher'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+      GH_TOKEN: ${{ secrets.GAMES_MODULE_READ_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip libfontconfig1 libx11-6 libxcursor1 libxinerama1 libxi6 libxrandr2 libxext6 libxrender1 libgl1 libasound2t64
+      - name: Python tests
+        run: |
+          python3 -m pip install pytest || python3 -m pip install --break-system-packages pytest
+          python3 -m pytest -q tests/python
+      - name: Launcher tests
+        run: python3 ci/run_godot_tests.py
+
   test-launcher:
     if: github.ref == 'refs/heads/try/next-launcher'
     runs-on: windows-2022
@@ -47,6 +76,15 @@ jobs:
           set -euo pipefail
           python ci/templates_pin.py export --host-dir .ci/host --platform windows --editor "$EDITOR" --template "$TEMPLATE" --template-alt "$TEMPLATE_ALT" --preset "Windows Desktop" --out export/BlaziumLauncher.exe
           python ci/check_pack.py export/BlaziumLauncher.exe
+      - name: The engine files have accounts and team games
+        env:
+          APPDATA: ${{ runner.temp }}/host-roaming
+          LOCALAPPDATA: ${{ runner.temp }}/host-local
+        run: |
+          set -euo pipefail
+          mkdir -p "$APPDATA" "$LOCALAPPDATA"
+          ".ci/host/$EDITOR" --headless --path . --script res://ci/try_host.gd
+          for name in switch_account get_library_with_managed; do grep -a -c "$name" ".ci/host/$TEMPLATE_ALT"; done
       - name: The launcher refuses foreign content
         run: bash ci/check_content_lock.sh export/BlaziumLauncher.exe
       - name: The launcher opens its window
@@ -67,6 +105,25 @@ jobs:
           if ($made.Count -eq 0) { throw "nothing was kept in the test folder" }
           $new = @($after | Where-Object { $before -notcontains $_ })
           if ($new.Count -gt 0) { throw "the launcher wrote outside the test folder: $new" }
+      - name: Pictures and a second launcher
+        shell: pwsh
+        run: |
+          $test = Join-Path $env:RUNNER_TEMP "trial folder"
+          ./ci/try_pictures.ps1 -Folder $test -Out "$env:RUNNER_TEMP/pictures"
+      - name: Pictures with sample accounts, from the same engine and scripts
+        env:
+          APPDATA: ${{ runner.temp }}/sample-roaming
+          LOCALAPPDATA: ${{ runner.temp }}/sample-local
+        run: |
+          mkdir -p "$APPDATA" "$LOCALAPPDATA"
+          timeout 180 ".ci/host/$EDITOR" --path . --script res://scripts/ui_shots.gd -- --hold-boot --ui-preview --shots "$RUNNER_TEMP/pictures/sample"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures
+          path: ${{ runner.temp }}/pictures/**
+          if-no-files-found: warn
+          retention-days: 3
       - uses: actions/upload-artifact@v4
         with:
           name: launcher-trial

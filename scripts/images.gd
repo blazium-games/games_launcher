@@ -205,11 +205,11 @@ func prune_cache() -> int:
 
 
 ## Public store documents (no account needed). done(dictionary) gets {} when the service did not answer.
-func public_json(path: String, done: Callable) -> void:
+func public_json(path: String, done: Callable, cache := true) -> void:
 	if not path.begins_with("/api/v1/public/") or path.contains(" ") or path.contains("\n"):
 		done.call_deferred({})
 		return
-	if _json_memory.has(path):
+	if cache and _json_memory.has(path):
 		done.call_deferred(_json_memory[path])
 		return
 	if _json_waiting.has(path):
@@ -229,7 +229,7 @@ func public_json(path: String, done: Callable) -> void:
 			if json is Dictionary:
 				var inner = (json as Dictionary).get("data", json)
 				parsed = inner if inner is Dictionary else {}
-		if not parsed.is_empty():
+		if cache and not parsed.is_empty():
 			_json_memory[path] = parsed
 		var callbacks: Array = _json_waiting.get(path, [])
 		_json_waiting.erase(path)

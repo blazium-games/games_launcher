@@ -178,7 +178,7 @@ func uninstall(game_uid: String, close_running: bool = false) -> Dictionary:
 func launch(game_uid: String) -> Dictionary:
 	if is_mod(game_uid):
 		return {"ok": false, "error": "This is a mod. Start its game instead."}
-	if not Session.may_play(game_uid):
+	if not Session.may_play(game_uid, true):
 		return {"ok": false, "error": Session.not_yours_text(game_uid)}
 	if not is_installed(game_uid):
 		return {"ok": false, "error": "Not installed"}
@@ -233,7 +233,7 @@ func is_screensaver(game_uid: String) -> bool:
 
 # configure_screensaver opens the screensaver's own settings dialog (/c).
 func configure_screensaver(game_uid: String) -> Dictionary:
-	if not Session.may_play(game_uid):
+	if not Session.may_play(game_uid, true):
 		return {"ok": false, "error": "You do not own this game"}
 	var check := _verified_launch(game_uid)
 	if not bool(check.get("ok", false)):
@@ -250,7 +250,7 @@ func configure_screensaver(game_uid: String) -> Dictionary:
 # install_windows_screensaver hands the verified .scr to Windows, which copies it into the Windows
 # folder and opens the Screen Saver install dialog. The person chooses whether to make it active.
 func install_windows_screensaver(game_uid: String) -> Dictionary:
-	if not Session.may_play(game_uid):
+	if not Session.may_play(game_uid, true):
 		return {"ok": false, "error": "You do not own this game"}
 	if os_name() != "windows":
 		return {"ok": false, "error": "Screensavers install on Windows only"}
@@ -386,7 +386,7 @@ func _lab_package(prepared: Dictionary, part: String) -> Dictionary:
 func _prepare(game_uid: String, file_uid: String, picked: String = "") -> Dictionary:
 	if not Session.is_authenticated():
 		return {"ok": false, "error": "Sign in first"}
-	if not Session.may_play(game_uid):
+	if not Session.may_play(game_uid, true):
 		return {"ok": false, "error": Session.not_yours_text(game_uid)}
 	var listing := Session.files(game_uid)
 	var issue := listing_failure_text(listing)
@@ -577,7 +577,7 @@ func pick_from_rows(rows: Variant, channel: String, host_os: String) -> String:
 	for row in rows:
 		if not (row is Dictionary):
 			continue
-		if not bool(row.get("downloadable", false)):
+		if bool(row.get("hidden", false)) or not bool(row.get("downloadable", false)):
 			continue
 		var uid := str(row.get("file_uid", ""))
 		if uid.is_empty():
@@ -618,7 +618,7 @@ func browser_instead(rows: Variant, host_os: String) -> bool:
 	for row in rows:
 		if not (row is Dictionary):
 			continue
-		if str(row.get("os", "")).to_lower() != "web" or not bool(row.get("downloadable", false)):
+		if bool(row.get("hidden", false)) or str(row.get("os", "")).to_lower() != "web" or not bool(row.get("downloadable", false)):
 			continue
 		if str(row.get("channel", "")).to_lower() == "dev":
 			continue
@@ -824,7 +824,7 @@ func _file_row(listing: Dictionary, file_uid: String, channel: String = "") -> D
 		return {}
 	var first := {}
 	for row in rows:
-		if row is Dictionary and str(row.get("file_uid", "")) == file_uid:
+		if row is Dictionary and not bool(row.get("hidden", false)) and str(row.get("file_uid", "")) == file_uid:
 			if channel == "" or str(row.get("channel", "")).to_lower() == channel:
 				return row
 			if first.is_empty():
@@ -1423,7 +1423,7 @@ func available_channels(rows: Variant, host_os: String) -> PackedStringArray:
 	for row in rows:
 		if not (row is Dictionary):
 			continue
-		if not bool(row.get("downloadable", false)):
+		if bool(row.get("hidden", false)) or not bool(row.get("downloadable", false)):
 			continue
 		if str(row.get("os", "")).to_lower() != host_os:
 			continue
@@ -1444,7 +1444,7 @@ func missing_text(channel: String, rows: Variant, host_os: String) -> String:
 	var failed := false
 	var others := false
 	for row in rows if rows is Array else []:
-		if not (row is Dictionary) or (asked != "" and str(row.get("channel", "")).to_lower() != asked):
+		if not (row is Dictionary) or bool(row.get("hidden", false)) or (asked != "" and str(row.get("channel", "")).to_lower() != asked):
 			continue
 		if str(row.get("os", "")).to_lower() != host_os:
 			others = others or bool(row.get("downloadable", false))

@@ -58,6 +58,8 @@ SCRIPTS = [
     "res://tests/lab_policy.gd",
     "res://tests/crash_choice.gd",
     "res://tests/alpha_access.gd",
+    "res://tests/browse.gd",
+    "res://tests/team_library.gd",
 ]
 
 

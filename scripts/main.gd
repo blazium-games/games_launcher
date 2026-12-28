@@ -781,17 +781,23 @@ func _library() -> void:
 	var seen := {}
 	var any := false
 	for row in _rows(body, ["library", "games"]):
-		if row is Dictionary:
-			seen[str(row.get("game_uid", ""))] = true
-			any = true
-			_owned_row(row)
+		if not row is Dictionary:
+			continue
+		var game_uid := str(row.get("game_uid", ""))
+		if game_uid.is_empty() or seen.has(game_uid):
+			continue
+		if row.get("source") == "developer" and not Session.is_team_row(row):
+			continue
+		seen[game_uid] = true
+		any = true
+		_owned_row(row)
 	if Session.library_is_live():
 		var lost: Array[String] = []
 		for uid in Installs.installed_game_uids():
 			if bool(seen.get(uid, false)):
 				continue
 			any = true
-			# A free game and a developer's own game have no library entry, and both can be played.
+			# Free games and games managed on older hosts may have no library entry.
 			if Session.may_play(uid):
 				_owned_row({"game_uid": uid, "name": _installed_name(uid)})
 			else:
@@ -971,6 +977,7 @@ func _listing(uid: String, launch_if_owned: bool) -> void:
 		name = uid
 	_set_title("")
 	var owned := bool(snap.get("owned", false))
+	var team := bool(snap.get("team_access", false))
 	var dev := str(_field(body, ["username", "developer"]))
 	var summary := str(_field(body, ["summary", "description", "tagline"]))
 	var wide := _content_width() >= 900.0
@@ -999,11 +1006,11 @@ func _listing(uid: String, launch_if_owned: bool) -> void:
 	else:
 		_body.add_child(details)
 		_body.add_child(buy)
-	if LabPolicy.may_buy(LabPolicy.active()) and Session.can_show_purchase(body):
+	if not team and LabPolicy.may_buy(LabPolicy.active()) and Session.can_show_purchase(body):
 		_editions(body, details if wide else _body)
 	_changelog(uid, body, snap.get("changelog", {}), details if wide else _body)
 	_game_extras(uid, body, details if wide else _body)
-	if (owned or bool(snap.get("free", false))) and launch_if_owned and Installs.is_installed(uid):
+	if (owned or team or bool(snap.get("free", false))) and launch_if_owned and Installs.is_installed(uid):
 		_launch(uid)
 
 
@@ -1267,7 +1274,7 @@ func _install(uid: String, channel: String) -> void:
 		_note(Installs.no_download_text(listing, channel))
 		if Installs.plays_in_browser(listing):
 			_action("Play in your browser", func () -> void:
-				External.open(Installs.browser_url(uid))
+				_open_store_page(Installs.browser_url(uid))
 			)
 		return
 	var name := Session.display_name(Session.game_title(uid), uid)
@@ -1394,7 +1401,7 @@ func _install_prompt(uid: String, channel: String) -> void:
 		_body.add_child(_line(missing))
 		if Installs.plays_in_browser(listing):
 			_action("Play in your browser", func () -> void:
-				External.open(Installs.browser_url(uid))
+				_open_store_page(Installs.browser_url(uid))
 			)
 		return
 	# Without a list there is no channel to name. The install says what went wrong.
@@ -1450,10 +1457,13 @@ func _play(uid: String) -> void:
 	var card := Brand.panel()
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 10)
-	var pills := HBoxContainer.new()
-	pills.add_theme_constant_override("separation", 8)
+	var row := Session.library_row(uid)
+	var pills := HFlowContainer.new()
+	pills.add_theme_constant_override("h_separation", 8)
 	pills.add_child(Brand.status_pill(_library_state(uid), _library_tone(uid)))
-	var seat := Session.seat_label(Session.library_row(uid))
+	if row.get("can_manage") == true:
+		pills.add_child(Brand.status_pill("Team access", "accent"))
+	var seat := Session.seat_label(row)
 	if seat != "":
 		pills.add_child(Brand.status_pill(seat, "accent"))
 	var played := StoreInfo.play_time_text(Session.play_seconds(uid))
@@ -1461,9 +1471,13 @@ func _play(uid: String) -> void:
 		pills.add_child(Brand.label(played, "Muted"))
 	box.add_child(pills)
 	var listing := Session.files(uid)
+	var team_builds: bool = (row.get("can_manage") == true and Session.library_is_live()
+			and listing.get("manager") == true and Session.ok(listing))
 	var in_browser := Installs.plays_in_browser(listing)
 	var missing := Installs.no_download_text(listing)
-	if state == "stopped" and missing != "":
+	if team_builds:
+		_team_builds(box, uid, listing, state)
+	elif state == "stopped" and missing != "":
 		box.add_child(_line(missing))
 	elif state == "stopped":
 		box.add_child(_line("Not on this computer yet. Install it to play."))
@@ -1473,11 +1487,11 @@ func _play(uid: String) -> void:
 	_body.add_child(card)
 	_mods(uid)
 	var offer := Installs.offer_for(uid)
-	if state == "stopped" and in_browser:
+	if state == "stopped" and in_browser and not team_builds:
 		_action("Play in your browser", func () -> void:
-			External.open(Installs.browser_url(uid))
+			_open_store_page(Installs.browser_url(uid))
 		)
-	elif state == "stopped" and missing == "":
+	elif state == "stopped" and missing == "" and not team_builds:
 		_action("Install", func () -> void:
 			Shell.install_game(uid, "")
 		)
@@ -1501,9 +1515,10 @@ func _play(uid: String) -> void:
 		_action(Installs.offer_label(offer), func () -> void:
 			Shell.install_game(uid, str(offer.get("channel", "stable")))
 		)
-	_action("Write a review", func () -> void:
-		Shell.show_review(uid)
-	)
+	if row.get("source") != "developer":
+		_action("Write a review", func () -> void:
+			Shell.show_review(uid)
+		)
 	_action("Report a bug", func () -> void:
 		Shell.show_bug(uid)
 	)
@@ -2048,16 +2063,20 @@ func _purchase_card(uid: String, name: String, body: Dictionary, snap: Dictionar
 	box.add_theme_constant_override("separation", 8)
 	var free := bool(snap.get("free", false))
 	var owned := bool(snap.get("owned", false))
+	var team := bool(snap.get("team_access", false))
 	# A price is only shown where the game can be bought.
 	var may_buy := LabPolicy.may_buy(LabPolicy.active()) and Session.can_show_purchase(body)
-	if free or (may_buy and not bool(snap.get("join", false))) or (owned and not Session.payments_disabled(body)):
+	if not team and (free or (may_buy and not bool(snap.get("join", false))) or (owned and not Session.payments_disabled(body))):
 		var amount := Brand.label("Free" if free else _money(_int_field(body, ["price_cents"])), "PageTitle")
 		amount.add_theme_font_size_override("font_size", 28)
 		box.add_child(amount)
 	var extras: Array = []
-	if owned or free:
+	if owned or team or free:
 		var seat := str(snap.get("seat", ""))
-		box.add_child(Brand.status_pill("In your library" if owned else "Free to play", "ok"))
+		if team:
+			box.add_child(Brand.status_pill("Team access", "accent"))
+		else:
+			box.add_child(Brand.status_pill("In your library" if owned else "Free to play", "ok"))
 		if seat != "":
 			box.add_child(Brand.status_pill(seat, "accent"))
 		box.add_child(_fill_button(_press("Play", "PrimaryButton", func () -> void:
@@ -2104,6 +2123,46 @@ func _purchase_card(uid: String, name: String, body: Dictionary, snap: Dictionar
 	return card
 
 
+## Downloading a particular build and following a channel are separate.
+## A promotion may only appear in the refreshed file list after a follow.
+func _team_builds(box: VBoxContainer, uid: String, listing: Dictionary, state: String) -> void:
+	var followed := str(listing.get("channel", "stable")).to_lower()
+	var rows: Variant = listing.get("files", [])
+	box.add_child(Brand.label("Build channels", "Section"))
+	if Session.can_follow_channel():
+		box.add_child(_line("Following %s for this game. Changing the channel applies to your account and leaves installed files alone." % followed.capitalize()))
+		var choices := HFlowContainer.new()
+		box.add_child(choices)
+		for channel: String in Session.FOLLOW_CHANNELS:
+			if channel == followed:
+				continue
+			choices.add_child(_press("Follow " + channel.capitalize(), "Button", func () -> void:
+				var problem := Session.follow_team_channel(uid, channel)
+				Shell.show_play_card(uid)
+				if problem != "":
+					_note(problem)
+			))
+	if state == "running":
+		box.add_child(_line("Stop the game to switch builds."))
+		return
+	var builds := HFlowContainer.new()
+	box.add_child(builds)
+	for channel: String in Installs.CHANNELS:
+		if Installs.pick_from_rows(rows, channel, Installs.os_name()) == "":
+			continue
+		var label := "Install " + channel.capitalize()
+		builds.add_child(_press(label, "PrimaryButton" if channel == followed else "Button", func () -> void:
+			Shell.confirm_install(uid, channel)
+		))
+	if (followed in Session.FOLLOW_CHANNELS and not LabPolicy.store_hidden()
+			and Installs.pick_from_rows(rows, followed, "web") != ""):
+		builds.add_child(_press("Play in your browser", "Button", func () -> void:
+			_open_store_page(Installs.browser_url(uid))
+		))
+	if builds.get_child_count() == 0:
+		box.add_child(_line(Installs.missing_text(followed, rows, Installs.os_name()) if rows is Array else "No builds are available."))
+
+
 func _owned_row(row: Dictionary) -> void:
 	var uid := str(row.get("game_uid", ""))
 	var name := str(row.get("name", uid))
@@ -2129,9 +2188,11 @@ func _owned_row(row: Dictionary) -> void:
 	title.add_theme_font_size_override("font_size", 16)
 	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(title)
-	var pills := HBoxContainer.new()
-	pills.add_theme_constant_override("separation", 8)
+	var pills := HFlowContainer.new()
+	pills.add_theme_constant_override("h_separation", 8)
 	pills.add_child(Brand.status_pill(_library_state(uid), _library_tone(uid)))
+	if row.get("can_manage") == true:
+		pills.add_child(Brand.status_pill("Team access", "accent"))
 	var seat := Session.seat_label(row)
 	if seat != "":
 		pills.add_child(Brand.status_pill(seat, "accent"))
@@ -2140,16 +2201,23 @@ func _owned_row(row: Dictionary) -> void:
 		pills.add_child(Brand.label(played, "Muted"))
 	box.add_child(pills)
 	var state := Installs.status(uid)
-	var listing := Session.files(uid) if state == "stopped" else {}
-	var missing := Installs.no_download_text(listing) if state == "stopped" else ""
+	# The picker loads fresh files when opened. Avoid one inventory call per team game.
+	var team: bool = row.get("can_manage") == true and Session.library_is_live()
+	var listing := Session.files(uid) if state == "stopped" and not team else {}
+	var missing := Installs.no_download_text(listing) if state == "stopped" and not team else ""
 	var in_browser := state == "stopped" and Installs.plays_in_browser(listing)
 	if missing != "" and not in_browser:
 		box.add_child(_line(missing))
-	var actions := HBoxContainer.new()
-	actions.add_theme_constant_override("separation", 8)
-	if in_browser:
+	var actions := HFlowContainer.new()
+	actions.add_theme_constant_override("h_separation", 8)
+	actions.add_theme_constant_override("v_separation", 8)
+	if team and state == "stopped":
+		actions.add_child(_press("Choose build", "PrimaryButton", func () -> void:
+			Shell.show_play_card(uid)
+		))
+	elif in_browser:
 		actions.add_child(_press("Play in your browser", "PrimaryButton", func () -> void:
-			External.open(Installs.browser_url(uid))
+			_open_store_page(Installs.browser_url(uid))
 		))
 	elif state == "stopped" and missing == "":
 		actions.add_child(_press("Install", "PrimaryButton", func () -> void:
@@ -2165,9 +2233,10 @@ func _owned_row(row: Dictionary) -> void:
 		actions.add_child(_press(Installs.offer_label(offer), "Button", func () -> void:
 			Shell.install_game(uid, update_channel)
 		))
-	actions.add_child(_press("Details", "Button", func () -> void:
-		Shell.show_play_card(uid)
-	))
+	if not team or state != "stopped":
+		actions.add_child(_press("Build channels" if team else "Details", "Button", func () -> void:
+			Shell.show_play_card(uid)
+		))
 	if state != "stopped":
 		actions.add_child(_press("Uninstall", "QuietButton", func () -> void:
 			_confirm_uninstall(uid, name)

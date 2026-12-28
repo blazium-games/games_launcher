@@ -402,7 +402,7 @@ func call_host(method: String, args: Array = []) -> Dictionary:
 		var step := account_step_text(result)
 		if step != "":
 			_set_account_step(step)
-		elif account_step != "" and method == "get_library" and ok(result):
+		elif account_step != "" and method in ["get_library", "get_library_with_managed"] and ok(result):
 			# Deferred, because the library page is being drawn right now.
 			_set_account_step.call_deferred("")
 		return result
@@ -414,7 +414,10 @@ func library() -> Dictionary:
 		return _apply_preview_library()
 	if _library_fresh:
 		return _library
-	var live := payload(call_host("get_library"))
+	# Only a host that can page the complete library may opt in to temporary team access.
+	var host := _host()
+	var extended := host != null and host.has_method("get_library_with_managed") and not _scripted.has("get_library")
+	var live := payload(call_host("get_library_with_managed" if extended else "get_library"))
 	if _library_body_ok(live):
 		_remember_library(live, true)
 		return _library
@@ -463,8 +466,15 @@ func _find_price(node: Variant) -> Variant:
 
 ## A free game needs no library entry to install or play; the service lets any signed-in player
 ## download it. Owned games, and games that are free, may be played.
-func may_play(game_uid: String) -> bool:
-	if owns(game_uid):
+func may_play(game_uid: String, starting := false) -> bool:
+	# Membership may have changed since opening Library. Confirm it at the point of use.
+	if starting and _library_fresh and (team_access(game_uid) or _managed.get(game_uid, false)):
+		invalidate_library()
+		_free_games.erase(game_uid)
+		library()
+		if not library_is_live():
+			return owns(game_uid)
+	if owns(game_uid) or team_access(game_uid):
 		return true
 	if _free_games.has(game_uid):
 		return true
@@ -497,7 +507,7 @@ func preview_stage(body: Dictionary) -> String:
 ## the service wants a seat. The game's own managers have none, and the file list says who they are.
 ## Without a live library or a file list nothing is claimed, and the download gives the answer.
 func needs_access(game_uid: String, body: Dictionary) -> bool:
-	if not price_is_free(body) or preview_stage(body) == "" or owns(game_uid) or not library_is_live():
+	if not price_is_free(body) or preview_stage(body) == "" or owns(game_uid) or team_access(game_uid) or not library_is_live():
 		return false
 	if bool(_managed.get(game_uid, false)):
 		return false
@@ -532,9 +542,18 @@ func seat_label(row: Dictionary) -> String:
 	return "%s access" % stage.capitalize()
 
 
+## A managed build can be tested while online. It is never proof of a purchase.
+func team_access(game_uid: String) -> bool:
+	return library_is_live() and is_team_row(library_row(game_uid))
+
+
+func is_team_row(row: Dictionary) -> bool:
+	return library_is_live() and row.get("source") == "developer" and row.get("can_manage") == true
+
+
 func library_row(game_uid: String) -> Dictionary:
-	for row in owned_games():
-		if str(row.get("game_uid", "")) == game_uid:
+	for row in _rows(library(), ["library", "games"]):
+		if row is Dictionary and str(row.get("game_uid", "")) == game_uid:
 			return row
 	return {}
 
@@ -544,7 +563,7 @@ func library_row(game_uid: String) -> Dictionary:
 ## again too: a seat can be given or taken on the website while this runs.
 func play_options(game_uid: String) -> Dictionary:
 	invalidate_library()
-	if owns(game_uid):
+	if owns(game_uid) or team_access(game_uid):
 		return {"play": true, "buy": false, "join": false}
 	var body := overview(game_uid)
 	if needs_access(game_uid, body):
@@ -602,6 +621,36 @@ func files(game_uid: String) -> Dictionary:
 	if ui_preview and _preview != null:
 		return _preview.files(game_uid)
 	return payload(call_host("list_game_files", [game_uid]))
+
+
+## Following a channel changes the account preference. Only an explicit action
+## from a live team view may do that. Older hosts can still install listed files.
+const FOLLOW_CHANNELS := ["stable", "alpha", "beta"]
+
+
+func can_follow_channel() -> bool:
+	var host := _host()
+	return not ui_preview and host != null and host.has_method("set_game_channel")
+
+
+func follow_team_channel(uid: String, channel: String) -> String:
+	if not can_follow_channel() or channel not in FOLLOW_CHANNELS or not is_authenticated():
+		return "This channel is not available."
+	invalidate_library()
+	if library_row(uid).get("can_manage") != true or not library_is_live():
+		return "Team access is no longer available."
+	var current := files(uid)
+	if not ok(current) or current.get("manager") != true or str(current.get("game_uid", uid)) != uid:
+		return "Could not verify team access. Check the game and try again."
+	if current.get("channel") == channel:
+		return ""
+	var result := call_host("set_game_channel", [uid, channel])
+	if not ok(result):
+		return error_text(result)
+	var data := payload(result)
+	if data.get("channel") != channel or data.get("game_uid") != uid:
+		return "Could not confirm the channel. Check the game and try again."
+	return ""
 
 
 func download(file_uid: String) -> Dictionary:
@@ -794,6 +843,7 @@ func listing(game_uid: String) -> Dictionary:
 		"overview": overview_body,
 		"changelog": changelog(game_uid),
 		"owned": owned,
+		"team_access": team_access(game_uid),
 		"free": price_is_free(overview_body) and not join,
 		"join": join,
 		"seat": seat_label(library_row(game_uid)),
@@ -865,10 +915,11 @@ func is_friend(username: String) -> bool:
 	return bool(_friend_names.get(name, false))
 
 
+## The invitation pickers should not offer private projects available only for testing.
 func owned_games() -> Array:
 	var out: Array = []
 	for row in _rows(library(), ["library", "games"]):
-		if row is Dictionary and str(row.get("game_uid", "")) != "":
+		if row is Dictionary and row.get("source") != "developer" and str(row.get("game_uid", "")) != "":
 			out.append(row)
 	return out
 
@@ -982,7 +1033,7 @@ func _index_owners(body: Dictionary) -> void:
 
 func _uid_in_library(body: Dictionary, game_uid: String) -> bool:
 	for row in _rows(body, ["library", "games"]):
-		if row is Dictionary and str(row.get("game_uid", "")) == game_uid:
+		if row is Dictionary and str(row.get("game_uid", "")) == game_uid and row.get("source") != "developer":
 			return true
 	return false
 
@@ -994,11 +1045,27 @@ func _seconds_in_library(body: Dictionary, game_uid: String) -> int:
 	return 0
 
 
+## Do not persist team-only projects, even their names. A purchase made by a developer
+## survives offline, but its live management flag does not.
+func _offline_library(body: Dictionary) -> Dictionary:
+	var copy := body.duplicate(true)
+	for key in ["library", "games"]:
+		if not copy.get(key) is Array:
+			continue
+		var kept := []
+		for row in copy[key]:
+			if row is Dictionary and row.get("source") != "developer":
+				row.erase("can_manage")
+				kept.append(row)
+		copy[key] = kept
+	return copy
+
+
 func _write_library_cache(body: Dictionary, saved_at: int) -> void:
 	var out := FileAccess.open(library_cache_path(), FileAccess.WRITE)
 	if out == null:
 		return
-	out.store_string(JSON.stringify({"saved_at": saved_at, "body": body}))
+	out.store_string(JSON.stringify({"saved_at": saved_at, "body": _offline_library(body)}))
 	out.close()
 
 
@@ -1015,7 +1082,7 @@ func _read_library_cache() -> Dictionary:
 	var body = parsed.get("body", {})
 	if body is Dictionary and _library_body_ok(body):
 		_library_saved_at = saved_at
-		return body
+		return _offline_library(body)
 	return {}
 
 

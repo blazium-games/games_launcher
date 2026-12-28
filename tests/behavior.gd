@@ -145,7 +145,9 @@ func _channels(installs: Node) -> void:
 	check(installs.pick_from_rows(web_only, "stable", "windows") == "", "a web row is never downloaded")
 	check(installs.browser_instead(web_only, "windows"), "a web-only game plays in the browser")
 	check(not installs.browser_instead(rows, "windows"), "a windows download is not browser-only")
-	check(installs.browser_url("game-1") == "https://game-1.play.blazium.online/", "the play link uses the game id")
+	root.get_node("Session").remember_owner("game-1", "Studio")
+	var link: String = installs.browser_url("game-1")
+	check(link == "https://studio.blazium.games/game-1#play" and root.get_node("External").allowed(link), "the store can start a browser session by game id")
 
 
 func _checksums(installs: Node) -> void:

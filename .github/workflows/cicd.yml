@@ -402,6 +402,20 @@ jobs:
           path: packaging/windows/Output/*.exe
           if-no-files-found: error
 
+  # Pull requests do not build the real installer. This compiles the setup script with stand-in
+  # programs and checks that the launcher is open again after a good and after a failed update.
+  check-setup:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+      - name: Inno Setup
+        shell: powershell
+        run: choco install innosetup -y --no-progress
+      - name: Setup test
+        shell: powershell
+        run: ./ci/windows_setup_test.ps1
+
   # The signing action is a container action, and a container action runs only on Linux. This
   # job signs the installer the Windows job built, records the provenance of the signed file,
   # and uploads the artifact the release job reads. It is the job that waits for approval.

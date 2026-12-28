@@ -681,7 +681,7 @@ func plan_update(record: Dictionary, listing: Dictionary, host_os: String) -> Di
 	# The account's follow wins when the files API names stable, alpha, or beta
 	# and that is not the channel already installed. The offer is only a plan.
 	# It does not win without a build there: that install came from another channel and stays on it.
-	# A manager follows nothing, so the installed channel stays too.
+	# For a manager, changing the followed channel never replaces the installed build by itself.
 	if (followed == "stable" or followed == "alpha" or followed == "beta") and followed != installed and not (bool(listing.get("manager", false)) and CHANNELS.has(installed)):
 		if not CHANNELS.has(installed) or pick_from_rows(listing.get("files", []), followed, host_os) != "":
 			chosen = followed

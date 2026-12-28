@@ -12,6 +12,19 @@ class TeamHost:
 	var rows: Array = []
 	var online := true
 	var calls := 0
+	var changes: Array = []
+	var reject := false
+	var promoted: Dictionary = {}
+	var listing: Dictionary = {}
+
+	func set_game_channel(uid: String, channel: String) -> Dictionary:
+		changes.append([uid, channel])
+		if reject:
+			return {"success": false, "error": "Channel not available"}
+		listing.channel = channel
+		if channel == "beta" and not promoted.is_empty():
+			listing.files = [promoted]
+		return {"success": true, "data": {"game_uid": uid, "channel": channel}}
 
 	func is_authenticated() -> bool:
 		return true
@@ -32,6 +45,73 @@ func check(condition: bool, message: String) -> void:
 	if not condition:
 		failed = true
 		push_error(message)
+
+
+func _button(page: Control, title: String) -> Button:
+	for button: Button in page._body.find_children("*", "Button", true, false):
+		if button.text == title:
+			return button
+	return null
+
+
+func _channels(session: Node, host: TeamHost, listing: Dictionary, build: Dictionary) -> void:
+	var original_rows := host.rows
+	host.rows = original_rows.duplicate(true)
+	host.rows[0].can_manage = false
+	var page: Control = load("res://scenes/main.tscn").instantiate()
+	root.add_child(page)
+	await process_frame
+	var original: Array = listing.files
+	var alpha := build.duplicate()
+	alpha.channel = "alpha"
+	var hidden := build.duplicate()
+	hidden.hidden = true
+	listing.files = [alpha, hidden]
+	host.listing = listing
+	page._show("library", {})
+	var choose := _button(page, "Choose build")
+	check(choose != null and host.changes.is_empty(), "the team library offers a choice without changing channels")
+	if choose != null:
+		choose.pressed.emit()
+	var follow := _button(page, "Follow Alpha")
+	check(follow != null and _button(page, "Follow Beta") != null, "a promotion can be chosen before its files appear")
+	check(_button(page, "Install Alpha") != null and _button(page, "Install Dev") == null, "only the visible alpha is installable")
+	check(not session.follow_team_channel(GAME, "dev").is_empty() and host.changes.is_empty(), "private build names cannot be followed")
+	if follow != null:
+		follow.pressed.emit()
+		check(host.changes == [[GAME, "alpha"]] and _button(page, "Follow Stable") != null, "one click follows alpha and displays fresh options")
+		check(_button(page, "Follow Alpha") == null, "the selected channel cannot be selected twice")
+		var second := _button(page, "Follow Beta")
+		if second != null:
+			host.reject = true
+			second.pressed.emit()
+			check(host.changes.size() == 2 and listing.channel == "alpha" and _button(page, "Follow Beta") != null, "rejection preserves the previous channel")
+			host.reject = false
+		var install := _button(page, "Install Alpha")
+		if install != null:
+			install.pressed.emit()
+			var shell := root.get_node("Shell")
+			check(shell.pending_page == "install_prompt" and shell.pending_extra.channel == "alpha", "the named channel reaches confirmation")
+		var promoted_web := alpha.duplicate()
+		promoted_web.merge({"os": "web", "channel": "beta"}, true)
+		host.promoted = promoted_web
+		page._show("play", {"uid": GAME})
+		var beta := _button(page, "Follow Beta")
+		check(beta != null, "offer the channel even before the promoted file is visible")
+		if beta != null:
+			beta.pressed.emit()
+			check(_button(page, "Play in your browser") != null and _button(page, "Install Alpha") == null, "refresh the inventory for a promoted web build")
+			check(host.changes.size() == 3 and host.changes.back() == [GAME, "beta"], "only the explicit choice changes the follow")
+		host.promoted = {}
+	host.changes.clear()
+	listing.manager = false
+	check(not session.follow_team_channel(GAME, "stable").is_empty() and host.changes.is_empty(), "lost management rights prevent a follow")
+	listing.manager = true
+	listing.files = original
+	listing.channel = "stable"
+	host.rows = original_rows
+	page.queue_free()
+	await process_frame
 
 
 func _run() -> void:
@@ -77,10 +157,12 @@ func _run() -> void:
 	var plan: Dictionary = installs._prepare(GAME, "current", "dev")
 	check(plan.ok and plan.channel == "dev" and plan.game_uid == GAME, "test build passes the normal download checks")
 	check(installs.launch(GAME).get("error") == "Not installed", "Play reaches the installed-file check")
+	await _channels(session, host, listing, build)
 	var data := FileAccess.get_file_as_string(cache)
 	check(data.contains(PAID) and not data.contains(GAME) and not data.contains("Test build") and not data.contains("can_manage"), "offline storage excludes team projects and roles")
 	check(manager.can_manage and paid.can_manage, "preparing offline rows leaves live rows intact")
 	host.online = false
+	check(not session.follow_team_channel(GAME, "alpha").is_empty() and host.changes.is_empty(), "an offline library cannot change a channel")
 	check(not session.may_play(GAME, true), "going offline cannot use an earlier team role")
 	check(session.may_play(PAID) and not session.library_is_live(), "licensed access survives offline")
 	host.online = true
@@ -96,6 +178,7 @@ func _run() -> void:
 	host.rows[0].can_manage = false
 	check(not session.play_options(GAME).play, "a source string without active membership cannot unlock a build")
 	session.use_host_for_tests(null)
+	check(not session.can_follow_channel(), "a host without the setter offers no channel change")
 	session._scripted = {"get_library": {"library": [paid]}}
 	session.invalidate_library()
 	check(session.owns(PAID) and not session.owns(GAME), "old hosts can still deliver ordinary purchases")

@@ -497,6 +497,36 @@ func files(game_uid: String) -> Dictionary:
 	return payload(call_host("list_game_files", [game_uid]))
 
 
+## Following a channel changes the account preference. Only an explicit action
+## from a live team view may do that. Older hosts can still install listed files.
+const FOLLOW_CHANNELS := ["stable", "alpha", "beta"]
+
+
+func can_follow_channel() -> bool:
+	var host := _host()
+	return not ui_preview and host != null and host.has_method("set_game_channel")
+
+
+func follow_team_channel(uid: String, channel: String) -> String:
+	if not can_follow_channel() or channel not in FOLLOW_CHANNELS or not is_authenticated():
+		return "This channel is not available."
+	invalidate_library()
+	if library_row(uid).get("can_manage") != true or not library_is_live():
+		return "Team access is no longer available."
+	var current := files(uid)
+	if not ok(current) or current.get("manager") != true or str(current.get("game_uid", uid)) != uid:
+		return "Could not verify team access. Check the game and try again."
+	if current.get("channel") == channel:
+		return ""
+	var result := call_host("set_game_channel", [uid, channel])
+	if not ok(result):
+		return error_text(result)
+	var data := payload(result)
+	if data.get("channel") != channel or data.get("game_uid") != uid:
+		return "Could not confirm the channel. Check the game and try again."
+	return ""
+
+
 func download(file_uid: String) -> Dictionary:
 	return payload(call_host("get_download", [file_uid]))
 

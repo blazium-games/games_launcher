@@ -1418,9 +1418,13 @@ func _play(uid: String) -> void:
 		pills.add_child(Brand.label(played, "Muted"))
 	box.add_child(pills)
 	var listing := Session.files(uid)
+	var team_builds: bool = (row.get("can_manage") == true and Session.library_is_live()
+			and listing.get("manager") == true and Session.ok(listing))
 	var in_browser := Installs.plays_in_browser(listing)
 	var missing := Installs.no_download_text(listing)
-	if state == "stopped" and missing != "":
+	if team_builds:
+		_team_builds(box, uid, listing, state)
+	elif state == "stopped" and missing != "":
 		box.add_child(_line(missing))
 	elif state == "stopped":
 		box.add_child(_line("Not on this computer yet. Install it to play."))
@@ -1430,11 +1434,11 @@ func _play(uid: String) -> void:
 	_body.add_child(card)
 	_mods(uid)
 	var offer := Installs.offer_for(uid)
-	if state == "stopped" and in_browser:
+	if state == "stopped" and in_browser and not team_builds:
 		_action("Play in your browser", func () -> void:
 			_open_store_page(Installs.browser_url(uid))
 		)
-	elif state == "stopped" and missing == "":
+	elif state == "stopped" and missing == "" and not team_builds:
 		_action("Install", func () -> void:
 			Shell.install_game(uid, "")
 		)
@@ -2066,6 +2070,46 @@ func _purchase_card(uid: String, name: String, body: Dictionary, snap: Dictionar
 	return card
 
 
+## Downloading a particular build and following a channel are separate.
+## A promotion may only appear in the refreshed file list after a follow.
+func _team_builds(box: VBoxContainer, uid: String, listing: Dictionary, state: String) -> void:
+	var followed := str(listing.get("channel", "stable")).to_lower()
+	var rows: Variant = listing.get("files", [])
+	box.add_child(Brand.label("Build channels", "Section"))
+	if Session.can_follow_channel():
+		box.add_child(_line("Following %s for this game. Changing the channel applies to your account and leaves installed files alone." % followed.capitalize()))
+		var choices := HFlowContainer.new()
+		box.add_child(choices)
+		for channel: String in Session.FOLLOW_CHANNELS:
+			if channel == followed:
+				continue
+			choices.add_child(_press("Follow " + channel.capitalize(), "Button", func () -> void:
+				var problem := Session.follow_team_channel(uid, channel)
+				Shell.show_play_card(uid)
+				if problem != "":
+					_note(problem)
+			))
+	if state == "running":
+		box.add_child(_line("Stop the game to switch builds."))
+		return
+	var builds := HFlowContainer.new()
+	box.add_child(builds)
+	for channel: String in Installs.CHANNELS:
+		if Installs.pick_from_rows(rows, channel, Installs.os_name()) == "":
+			continue
+		var label := "Install " + channel.capitalize()
+		builds.add_child(_press(label, "PrimaryButton" if channel == followed else "Button", func () -> void:
+			Shell.confirm_install(uid, channel)
+		))
+	if (followed in Session.FOLLOW_CHANNELS and not LabPolicy.store_hidden()
+			and Installs.pick_from_rows(rows, followed, "web") != ""):
+		builds.add_child(_press("Play in your browser", "Button", func () -> void:
+			_open_store_page(Installs.browser_url(uid))
+		))
+	if builds.get_child_count() == 0:
+		box.add_child(_line(Installs.missing_text(followed, rows, Installs.os_name()) if rows is Array else "No builds are available."))
+
+
 func _owned_row(row: Dictionary) -> void:
 	var uid := str(row.get("game_uid", ""))
 	var name := str(row.get("name", uid))
@@ -2104,14 +2148,21 @@ func _owned_row(row: Dictionary) -> void:
 		pills.add_child(Brand.label(played, "Muted"))
 	box.add_child(pills)
 	var state := Installs.status(uid)
-	var listing := Session.files(uid) if state == "stopped" else {}
-	var missing := Installs.no_download_text(listing) if state == "stopped" else ""
+	# The picker loads fresh files when opened. Avoid one inventory call per team game.
+	var team: bool = row.get("can_manage") == true and Session.library_is_live()
+	var listing := Session.files(uid) if state == "stopped" and not team else {}
+	var missing := Installs.no_download_text(listing) if state == "stopped" and not team else ""
 	var in_browser := state == "stopped" and Installs.plays_in_browser(listing)
 	if missing != "" and not in_browser:
 		box.add_child(_line(missing))
-	var actions := HBoxContainer.new()
-	actions.add_theme_constant_override("separation", 8)
-	if in_browser:
+	var actions := HFlowContainer.new()
+	actions.add_theme_constant_override("h_separation", 8)
+	actions.add_theme_constant_override("v_separation", 8)
+	if team and state == "stopped":
+		actions.add_child(_press("Choose build", "PrimaryButton", func () -> void:
+			Shell.show_play_card(uid)
+		))
+	elif in_browser:
 		actions.add_child(_press("Play in your browser", "PrimaryButton", func () -> void:
 			_open_store_page(Installs.browser_url(uid))
 		))
@@ -2129,9 +2180,10 @@ func _owned_row(row: Dictionary) -> void:
 		actions.add_child(_press(Installs.offer_label(offer), "Button", func () -> void:
 			Shell.install_game(uid, update_channel)
 		))
-	actions.add_child(_press("Details", "Button", func () -> void:
-		Shell.show_play_card(uid)
-	))
+	if not team or state != "stopped":
+		actions.add_child(_press("Build channels" if team else "Details", "Button", func () -> void:
+			Shell.show_play_card(uid)
+		))
 	if state != "stopped":
 		actions.add_child(_press("Uninstall", "QuietButton", func () -> void:
 			_confirm_uninstall(uid, name)

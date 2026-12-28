@@ -148,7 +148,7 @@ func _reader() -> void:
 ## What each option opens and closes, from options alone.
 func _decisions() -> void:
 	var off := LabPolicy.defaults()
-	check(LabPolicy.nav_items(off).size() == 5, "default navigation keeps every entry")
+	check(LabPolicy.nav_items(off).size() == 6 and ["Browse", "search"] in LabPolicy.nav_items(off), "default navigation keeps every entry")
 	check(LabPolicy.home_page(off) == "home", "default Home is the store front")
 	check(LabPolicy.may_buy(off), "default allows buying")
 	for page in ["home", "library", "wallet", "search", "checkout", "redeem", "topup", "profile"]:
@@ -423,7 +423,7 @@ func _main_pages() -> void:
 	root.add_child(main)
 	await process_frame
 
-	check(not main._nav.has("home") and not main._nav.has("wallet"), "the navigation hides Home and Wallet")
+	check(not main._nav.has("home") and not main._nav.has("search") and not main._nav.has("wallet"), "the navigation hides Home, Browse and Wallet")
 	check(main._nav.has("library") and main._nav.has("profile"), "the navigation keeps Library and Profile")
 	check(not main._chat_button.visible and not main._chat_state.visible, "the Chat button and chat state are hidden")
 	shell.show_page("home")

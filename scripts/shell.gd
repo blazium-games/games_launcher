@@ -75,8 +75,8 @@ func show_user(username: String) -> void:
 	_go("user", {"username": username})
 
 
-func show_search(query: String) -> void:
-	_go("search", {"q": query})
+func show_search(query: String, resume := false) -> void:
+	_go("search", {"q": query, "resume": resume})
 
 
 func show_listing(uid: String, launch_if_owned: bool) -> void:

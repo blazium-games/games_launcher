@@ -244,8 +244,8 @@ static func home_page(options: Dictionary) -> String:
 ## The top navigation, without the entries the policy hides.
 static func nav_items(options: Dictionary) -> Array:
 	var items: Array = []
-	for item in [["Home", "home"], ["Library", "library"], ["Wallet", "wallet"], ["Friends", "friends"], ["Profile", "profile"]]:
-		if item[1] == "home" and on(options, "hide_store"):
+	for item in [["Home", "home"], ["Browse", "search"], ["Library", "library"], ["Wallet", "wallet"], ["Friends", "friends"], ["Profile", "profile"]]:
+		if item[1] in ["home", "search"] and on(options, "hide_store"):
 			continue
 		if item[1] == "wallet" and on(options, "hide_wallet"):
 			continue

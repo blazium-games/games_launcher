@@ -3,6 +3,7 @@ extends Control
 
 const Brand := preload("res://scripts/brand.gd")
 const StoreInfo := preload("res://scripts/store_info.gd")
+const Browse := preload("res://scripts/browse.gd")
 const LabPolicy := preload("res://scripts/lab_policy.gd")
 const CrashChoice := preload("res://scripts/crash_choice.gd")
 const MOD_RISK := "A mod can run code. It can do everything that the game can do on this computer, such as reading and deleting files. Use only mods from people you trust."
@@ -23,6 +24,9 @@ var _nav: Dictionary = {}
 var _actions: HFlowContainer
 var _action_host: Node
 var _grids: Array = []
+var _browse: Browse
+var _return_to_browse := {}
+var _compact := false
 var _page: String = ""
 var _poll: Timer
 var _poll_uid: String = ""
@@ -146,7 +150,7 @@ func _chrome() -> Control:
 	var nav := HBoxContainer.new()
 	nav.add_theme_constant_override("separation", 2)
 	nav.alignment = BoxContainer.ALIGNMENT_CENTER
-	# The computer's policy can hide Home (the store) and Wallet.
+	# The computer can hide Home and Browse (the store), or Wallet.
 	for item in LabPolicy.nav_items(LabPolicy.active()):
 		var page := str(item[1])
 		var button := Brand.button(str(item[0]), "NavLink")
@@ -174,7 +178,9 @@ func _chrome() -> Control:
 	_chat_state = Brand.label(IrcClient.state_text(), "Muted")
 	_chat_state.add_theme_font_size_override("font_size", 12)
 	_chat_state.clip_text = true
-	_chat_state.custom_minimum_size = Vector2(120, 0)
+	_chat_state.custom_minimum_size = Vector2(0, 0)
+	_chat_state.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_chat_state.size_flags_stretch_ratio = 3.0
 	_chat_state.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	bar.add_child(_chat_state)
 	_chat_button = Brand.button("Chat", "NavLink")
@@ -365,6 +371,13 @@ func _mark_nav(page: String) -> void:
 
 
 func _show(page: String, extra: Dictionary) -> void:
+	if _browse != null:
+		_compact = _browse.compact
+		if page == "listing":
+			_return_to_browse = _browse.snapshot()
+		_browse = null
+	if page != "listing" and not (page == "search" and extra.get("resume", false)):
+		_return_to_browse = {}
 	_clear()
 	var policy := LabPolicy.active()
 	if page == "home":
@@ -884,28 +897,19 @@ func _cli_panel() -> Control:
 
 
 func _search(query: String) -> void:
-	_set_title("Search")
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
-	var field := LineEdit.new()
-	field.text = query
-	field.placeholder_text = "Search"
-	field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	field.custom_minimum_size = Vector2(160, 40)
-	row.add_child(field)
-	row.add_child(_press("Search", "PrimaryButton", func () -> void:
-		Shell.show_search(field.text)
-	))
-	_body.add_child(row)
-	var body := Session.search_games(query)
-	var results := _rows(body, ["games", "items", "results"])
-	if query.strip_edges() != "" and results.is_empty():
-		_body.add_child(Brand.label("No results.", "Muted"))
-		return
-	_shelf_grid("", results)
+	_set_title("Browse games")
+	_browse = Browse.new()
+	_body.add_child(_browse)
+	var saved := _return_to_browse if not _return_to_browse.is_empty() else {"compact": _compact}
+	_browse.setup(_scroll, query, Session.catalog_page, _store_card, saved)
+	_return_to_browse = {}
 
 
 func _listing(uid: String, launch_if_owned: bool) -> void:
+	if not _return_to_browse.is_empty():
+		_body.add_child(_press("Back to results", "QuietButton", func () -> void:
+			Shell.show_search(_return_to_browse.query, true)
+		))
 	var snap := Session.listing(uid)
 	var body: Dictionary = snap.get("overview", {})
 	Session.remember_owner(uid, str(_field(body, ["username", "developer"])))
@@ -1930,14 +1934,23 @@ func _shelf_grid(title: String, rows: Array) -> void:
 	_fit_body()
 
 
-func _store_card(row: Dictionary) -> Control:
+func _store_card(row: Dictionary, compact := false) -> Control:
 	var uid := str(row.get("game_uid", row.get("uid", row.get("id", ""))))
 	var name := str(row.get("name", uid))
 	var card := Brand.hover_card()
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var box := VBoxContainer.new()
+	var box: BoxContainer = HBoxContainer.new() if compact else VBoxContainer.new()
 	box.add_theme_constant_override("separation", 0)
-	box.add_child(Brand.cover(name, 132, true, StoreInfo.thumb_url(row)))
+	var image := Brand.cover(name, 84 if compact else 132, not compact, StoreInfo.thumb_url(row))
+	if not compact and _page == "search":
+		# Keep the full 16:9 thumbnail visible as the grid changes column count.
+		image.resized.connect(func () -> void:
+			image.custom_minimum_size.y = roundf(image.size.x * 9.0 / 16.0)
+		)
+	if compact:
+		image.custom_minimum_size.x = 148
+		image.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	box.add_child(image)
 	var pad := MarginContainer.new()
 	pad.add_theme_constant_override("margin_left", 12)
 	pad.add_theme_constant_override("margin_right", 12)
@@ -1952,6 +1965,15 @@ func _store_card(row: Dictionary) -> Control:
 	var dev := str(row.get("username", ""))
 	if dev != "":
 		copy.add_child(Brand.label(dev, "Muted"))
+	if compact:
+		pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pad.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		var tagline := str(row.tagline).strip_edges() if row.get("tagline") is String else ""
+		if not tagline.is_empty():
+			var detail := Brand.label(tagline, "Muted")
+			detail.max_lines_visible = 2
+			detail.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			copy.add_child(detail)
 	pad.add_child(copy)
 	box.add_child(pad)
 	card.add_child(box)

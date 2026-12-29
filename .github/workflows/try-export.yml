@@ -129,4 +129,4 @@ jobs:
           name: launcher-trial
           path: export/**
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7

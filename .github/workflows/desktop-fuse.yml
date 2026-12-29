@@ -1,0 +1,55 @@
+name: Published AppImages on an XFCE desktop
+on:
+  push:
+    branches: [checks/linux-desktop-fuse]
+    paths: ['.github/workflows/desktop-fuse.yml', 'ci/desktop_fuse.py']
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare a desktop with FUSE, Mesa and a virtual monitor
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -qq update
+          sudo apt-get -o Acquire::Retries=3 -qq install --no-install-recommends xfce4 xfce4-terminal xvfb xauth xdotool wmctrl dbus-x11 mesa-utils libgl1-mesa-dri libfuse2t64 fuse3 python3-pil x11-utils tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+          test -c /dev/fuse || sudo modprobe fuse
+          ls -l /dev/fuse
+          test -r /dev/fuse && test -w /dev/fuse
+          mkdir -p "$RUNNER_TEMP/Portable Apps" proof
+      - name: Fetch the two official releases and check the published SHA-256 values
+        working-directory: ${{ runner.temp }}/Portable Apps
+        run: |
+          set -euo pipefail
+          for url in https://cdn.blazium.online/launcher/0.2.77/BlaziumLauncher-0.2.77-x86_64.AppImage https://cdn.blazium.app/hub/linux/0.1.52/BlaziumHub-0.1.52-x86_64.AppImage; do
+            curl --fail --silent --show-error --location --proto '=https' --retry 3 --remote-name "$url"
+          done
+          sha256sum -c - <<'SUMS'
+          a1ed27bf9eaef50715e0f3573c00a1fb59997d40a32ddbda7896d68458c5cf6f  BlaziumLauncher-0.2.77-x86_64.AppImage
+          c01bbe461217d44dd9bb904f20bc1c39e8d390622473f8491f4e14bdf0652935  BlaziumHub-0.1.52-x86_64.AppImage
+          SUMS
+          chmod +x *.AppImage
+      - name: Start a fresh XFCE session and run the released apps without extraction flags
+        run: |
+          set -euo pipefail
+          profile=$(mktemp -d)
+          mkdir -p "$profile/.config/xfce4/xfconf/xfce-perchannel-xml" "$profile/runtime" "$profile/Desktop"
+          chmod 700 "$profile/runtime"
+          if test -f /etc/xdg/xfce4/panel/default.xml; then
+            cp /etc/xdg/xfce4/panel/default.xml "$profile/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
+          fi
+          env -i HOME="$profile" PATH=/usr/local/bin:/usr/bin:/bin USER="$(id -un)" LOGNAME="$(id -un)" LANG=C.UTF-8 XDG_RUNTIME_DIR="$profile/runtime" XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=XFCE LIBGL_ALWAYS_SOFTWARE=1 XDG_CONFIG_HOME="$profile/.config" XDG_DATA_HOME="$profile/.local/share" \
+            xvfb-run -a -s '-screen 0 1600x1000x24 +extension GLX +render -noreset -nolisten tcp' dbus-run-session -- /usr/bin/python3 -u ci/desktop_fuse.py "$RUNNER_TEMP/Portable Apps"
+      - name: Save desktop captures and mount observations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xfce-fuse
+          path: proof/
+          retention-days: 14
+          if-no-files-found: warn

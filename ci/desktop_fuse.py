@@ -63,14 +63,14 @@ def capture(stem, wid):
     return client
 
 
-def check(name, version, binary, prompt=False):
+def check(name, version, binary, relaunch=False):
     file = packages / f"Blazium{name}-{version}-x86_64.AppImage"
-    profile = home / (name + ("-prompt" if prompt else "-default"))
-    profile.mkdir()
+    profile = home / (name + "-default")
+    profile.mkdir(exist_ok=relaunch)
     env = dict(os.environ, HOME=str(profile), XDG_DATA_HOME=str(profile / "data"),
                XDG_CONFIG_HOME=str(profile / "config"), XDG_CACHE_HOME=str(profile / "cache"))
-    if prompt:
-        name += "-prompt"
+    if relaunch:
+        name += "-reopen"
     note(name, version, "normal launch as uid", os.getuid())
     with (home / (name + ".log")).open("w") as log:
         app = sp.Popen([str(file)], cwd=packages, env=env, stdout=log, stderr=sp.STDOUT)
@@ -113,18 +113,33 @@ def check(name, version, binary, prompt=False):
             assert delta.getbbox() and delta.getextrema()[1] > 45
             click(450, 364)
             note("shared computer box clicked and restored")
-        elif not prompt:
-            assert "optional" in words.lower()
-            click(450, 615)  # Decline telemetry in the new profile
-            projects = capture("Hub-projects", wid)
+        else:
+            if relaunch:
+                assert "optional" not in words.lower(), "previous choice missing"
+            else:
+                assert "optional" in words.lower()
+                click(450, 615)  # Decline telemetry in the new profile
+            time.sleep(2)
+            onboarding = capture(name + "-onboarding", wid)
+            onboarding.save(home / "onboarding.png")
+            prompt = run("tesseract", str(home / "onboarding.png"), "stdout", "--psm", "11").lower()
+            if "not now" in prompt and "install blazium editor" in prompt:
+                click(430, 384)  # Not now
+                note("dismissed optional editor install")
+                time.sleep(1)
+            run("xdotool", "key", "Escape")
+            time.sleep(1)
+            projects = capture(name + "-projects", wid)
             projects.save(home / "projects.png")
             labels = run("tesseract", str(home / "projects.png"), "stdout", "--psm", "11")
             note("after declining", " ".join(labels.split())[:220])
-            assert "optional" not in labels.lower() and "project" in labels.lower()
+            assert "optional" not in labels.lower() and "project" in labels.lower() and "not now" not in labels.lower()
             click(254, 83)
             run("xdotool", "type", "FUSEtrial")
-            typed = capture("Hub-search", wid)
-            assert ImageChops.difference(projects, typed).getbbox()
+            typed = capture(name + "-search", wid)
+            diff = ImageChops.difference(projects, typed).convert("L")
+            assert diff.crop((80, 0, 600, 90)).getbbox(), "expected a change in the search box"
+            note("project search received keyboard input")
             run("xdotool", "key", "ctrl+a", "BackSpace")
         run("xdotool", "key", "Tab", "Tab")
         time.sleep(.5)
@@ -142,7 +157,7 @@ def check(name, version, binary, prompt=False):
         assert "IsViewable" in run("xwininfo", "-id", wid)
         capture(name + "-restored", wid)
         note("minimized and restored")
-        run("wmctrl", "-ic", wid)
+        run("xdotool", "key", "alt+F4")
         for i in range(6):
             time.sleep(1)
             if app.poll() is not None:
@@ -192,7 +207,7 @@ try:
             check(*item)
         except Exception:
             traceback.print_exc()
-            failures.append(item[0] + ("-prompt" if len(item) > 3 else ""))
+            failures.append(item[0] + ("-reopen" if len(item) > 3 else ""))
             ImageGrab.grab().save(out / (failures[-1] + "-failure.png"))
             print(run("wmctrl", "-lpG"))
     assert not failures, failures

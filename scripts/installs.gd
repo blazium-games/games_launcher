@@ -238,7 +238,7 @@ func is_screensaver(game_uid: String) -> bool:
 # configure_screensaver opens the screensaver's own settings dialog (/c).
 func configure_screensaver(game_uid: String) -> Dictionary:
 	if not Session.may_play(game_uid, true):
-		return {"ok": false, "error": "You do not own this game"}
+		return {"ok": false, "error": Session.not_yours_text(game_uid)}
 	var check := _verified_launch(game_uid)
 	if not bool(check.get("ok", false)):
 		return check
@@ -255,7 +255,7 @@ func configure_screensaver(game_uid: String) -> Dictionary:
 # folder and opens the Screen Saver install dialog. The person chooses whether to make it active.
 func install_windows_screensaver(game_uid: String) -> Dictionary:
 	if not Session.may_play(game_uid, true):
-		return {"ok": false, "error": "You do not own this game"}
+		return {"ok": false, "error": Session.not_yours_text(game_uid)}
 	if os_name() != "windows":
 		return {"ok": false, "error": "Screensavers install on Windows only"}
 	var check := _verified_launch(game_uid)
@@ -392,6 +392,9 @@ func _prepare(game_uid: String, file_uid: String, picked: String = "") -> Dictio
 		return {"ok": false, "error": "Sign in first"}
 	if not Session.may_play(game_uid, true):
 		return {"ok": false, "error": Session.not_yours_text(game_uid)}
+	var closed: String = Session.no_install_text(game_uid)
+	if closed != "":
+		return {"ok": false, "error": closed}
 	var listing := Session.files(game_uid)
 	var issue := listing_failure_text(listing)
 	if issue != "":
@@ -752,7 +755,7 @@ func _may_update(game_uid: String) -> bool:
 
 
 func offer_for(game_uid: String) -> Dictionary:
-	if not is_installed(game_uid) or not _may_update(game_uid):
+	if not is_installed(game_uid) or not _may_update(game_uid) or Session.no_install_text(game_uid) != "":
 		return {}
 	return plan_update(read_record(game_uid), Session.files(game_uid), os_name())
 
@@ -760,10 +763,13 @@ func offer_for(game_uid: String) -> Dictionary:
 ## Install records are shared by the computer, while build permissions belong to an account.
 ## Only change the choices on screen. Start and install still require their own fresh checks.
 func installed_actions(game_uid: String, inventory: Variant = null) -> Dictionary:
-	if not is_installed(game_uid) or not _may_update(game_uid):
+	if not is_installed(game_uid) or not _may_update(game_uid) or not Session.safety_lock(game_uid).is_empty():
 		return {"play": false, "browser": false, "offer": {}}
 	var listing: Dictionary = Session.files(game_uid) if inventory == null else inventory
-	return actions_for_record(game_uid, read_record(game_uid), listing)
+	var actions := actions_for_record(game_uid, read_record(game_uid), listing)
+	if Session.no_install_text(game_uid) != "":
+		actions.offer = {}
+	return actions
 
 
 func actions_for_record(game_uid: String, record: Dictionary, listing: Dictionary) -> Dictionary:
@@ -821,7 +827,7 @@ func revoked_game_uids() -> PackedStringArray:
 	if not Session.library_is_live():
 		return ids
 	for game_uid in installed_game_uids():
-		if not Session.may_play(game_uid):
+		if not Session.may_play(game_uid) and Session.safety_lock(game_uid).is_empty():
 			ids.append(game_uid)
 	return ids
 

@@ -292,7 +292,7 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			var picked := Installs.pick_download(listing, wanted, Installs.os_name())
 			var file_uid := str(picked["file_uid"])
 			if file_uid.is_empty():
-				if Installs.plays_in_browser(listing):
+				if Installs.plays_in_browser(listing, install_uid):
 					return {"ok": true, "plays_in_browser": true, "url": Installs.browser_url(install_uid), "message": "This game plays in the browser and is not downloaded"}
 				return {"ok": false, "error": Installs.missing_text(wanted, listing.get("files", []), Installs.os_name())}
 			# The install yields while it downloads. Started without waiting, it runs on and a failure

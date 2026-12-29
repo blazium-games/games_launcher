@@ -1,0 +1,147 @@
+# One reviewed private Windows test. No source checkout, branch input, upload to a
+# store, release or update feed. Only an encrypted copy leaves the signing runner.
+name: Sign the pinned Windows trial
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: launcher-sign-trial-1312
+  cancel-in-progress: false
+
+env:
+  LAUNCHER_COMMIT: 92fb15744b1e62396f280636b6507597291b6802
+  LAUNCHER_MERGE: 37867eebe720d0a8c13f2599c339ebf7d88c7964
+  LAUNCHER_TREE: f4cde7ba99d75c34175078bf9bc58f1e7e5fb293
+  BUILD_COMMIT: 51b738912e36756d7e377777c21ea68251ea5e32
+  BUILD_RUN: "52485044267"
+  BUILD_ARTIFACT: "18127829549"
+  ZIP_SHA256: 7c1c6d7a836eb6825e15593dcc514f2eed6ed90e4eb82835012e20573ec0de66
+  EXE_SHA256: 01ecde44291f35aaaf708de59e3c27ce96b3f38739f02d8eaecaf00403594d78
+
+jobs:
+  preflight:
+    if: github.repository == 'blazium-games/games_launcher' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'Bioblaze' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the frozen source and private Windows build before requesting review
+        env:
+          GH_TOKEN: ${{ secrets.GAMES_MODULE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          launcher=https://api.github.com/repos/blazium-games/games_launcher
+          curl -fsS "$launcher/pulls/95" | jq -e '
+            .merged == true and .head.sha == env.LAUNCHER_COMMIT and .merge_commit_sha == env.LAUNCHER_MERGE
+          ' > /dev/null
+          curl -fsS "$launcher/commits/$LAUNCHER_MERGE" | jq -e '
+            .sha == env.LAUNCHER_MERGE and .commit.verification.verified and .commit.tree.sha == env.LAUNCHER_TREE
+          ' > /dev/null
+          curl -fsS "$launcher/commits/$GITHUB_SHA" | jq -e '
+            (.parents | length) == 1 and .parents[0].sha == env.LAUNCHER_MERGE and
+            .commit.verification.verified and
+            ([.files[].filename] | sort) == [".github/workflows/cicd.yml", ".github/workflows/launcher-trial.yml"]
+          ' > /dev/null
+          api=repos/blazium-games/games_module/actions
+          gh api "$api/runs/$BUILD_RUN" | jq -e '
+            .head_sha == env.BUILD_COMMIT and .conclusion == "success" and
+            .path == ".github/workflows/launcher-windows-trial.yml" and
+            .head_branch == "try/private-launcher-1312" and .event == "push"
+          ' > /dev/null
+          gh api "$api/artifacts/$BUILD_ARTIFACT" | jq -e '
+            (.workflow_run.id|tostring) == env.BUILD_RUN and
+            .name == "launcher-1312-private-windows" and .expired == false and
+            .digest == ("sha256:" + env.ZIP_SHA256)
+          ' > /dev/null
+          printf 'Launcher %s\n\nReviewed unsigned executable SHA-256 %s\n' "$LAUNCHER_COMMIT" "$EXE_SHA256" >> "$GITHUB_STEP_SUMMARY"
+
+  sign:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    needs: preflight
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Retrieve just the approved file and verify both digests again
+        env:
+          GH_TOKEN: ${{ secrets.GAMES_MODULE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          launcher=https://api.github.com/repos/blazium-games/games_launcher
+          curl -fsS "$launcher/pulls/95" | jq -e '
+            .merged == true and .head.sha == env.LAUNCHER_COMMIT and .merge_commit_sha == env.LAUNCHER_MERGE
+          ' > /dev/null
+          curl -fsS "$launcher/commits/$LAUNCHER_MERGE" | jq -e '
+            .sha == env.LAUNCHER_MERGE and .commit.verification.verified and .commit.tree.sha == env.LAUNCHER_TREE
+          ' > /dev/null
+          curl -fsS "$launcher/commits/$GITHUB_SHA" | jq -e '
+            (.parents | length) == 1 and .parents[0].sha == env.LAUNCHER_MERGE and
+            .commit.verification.verified and
+            ([.files[].filename] | sort) == [".github/workflows/cicd.yml", ".github/workflows/launcher-trial.yml"]
+          ' > /dev/null
+          gh api "repos/blazium-games/games_module/actions/artifacts/$BUILD_ARTIFACT/zip" > trial.zip
+          printf '%s  trial.zip\n' "$ZIP_SHA256" | sha256sum -c -
+          mkdir export
+          unzip -p trial.zip BlaziumLauncher.exe > export/BlaziumLauncher.exe
+          printf '%s  export/BlaziumLauncher.exe\n' "$EXE_SHA256" | sha256sum -c -
+          test -s export/BlaziumLauncher.exe
+          cat > recipient.crt <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIENTCCAp2gAwIBAgIUJQ+7iBbeNOrQWyCI7k0nGnNIolYwDQYJKoZIhvcNAQEL
+          BQAwKjEoMCYGA1UEAwwfTGF1bmNoZXIgMTMxMiBpc29sYXRlZCBkZWxpdmVyeTAe
+          Fw0yNjEyMjkwNjQ5MTZaFw0yNzAxMDUwNjQ5MTZaMCoxKDAmBgNVBAMMH0xhdW5j
+          aGVyIDEzMTIgaXNvbGF0ZWQgZGVsaXZlcnkwggGiMA0GCSqGSIb3DQEBAQUAA4IB
+          jwAwggGKAoIBgQCvwDg2teWneOZq8239rGfEGXWbg0CiH54EmHhngafuTxh6Y08q
+          8dUAb1bzjGMcRaWxGLdg+4+wrx0BKmoYaoHu34M0Jf1oNGhZh5jcgTmrTOXtsl+8
+          hQbgpHIsc7IUQz/XmePRJQ9BICFFlp7ZBBNyoNgNUb8jXlTOMiy98k77Lyq4lu9C
+          KVt1P/hH+9XNbINRLp40p6/dFsPm8c/AfSIdk2ySRE9nc5VUkaMqoBjAaxVzM3FJ
+          3cwyYgZKIiO4/0GDainN6Jvo7VFW53k4/uHw5QeVKJ5AdotqqZjtNL9Pt0vHYvAN
+          2jD00f3mt2VQ2hogfwBIRdBiCzLYyhxa5mou2w3Il6tHeiqy3WeMUXQx0Bjaz3GG
+          15ITwSuQIEpVS0dzPZQkqE1CiXO/okHMFDSgO8QMratBlugPIMWZsO43aS/3KBMl
+          FR9yejJlx1Kj33lzwnZtnv4mtPHsIsvRf/j3DSFP4gWgTEmBdsDdJ0/sLIxjJEQE
+          IsnXmFwMB6MFKZcCAwEAAaNTMFEwHQYDVR0OBBYEFHaXmZ0we8i5f2IFssc94Tv9
+          MSiNMB8GA1UdIwQYMBaAFHaXmZ0we8i5f2IFssc94Tv9MSiNMA8GA1UdEwEB/wQF
+          MAMBAf8wDQYJKoZIhvcNAQELBQADggGBADlOvEWLhtgocjocA3Tc9TYMDSAmObDW
+          xS1vWWbKh15f+xvdPZmsOmrhKfwFn87fR4GLVprsdaMFioYk/KVxhMJBJaF1nFHt
+          u/QqVQpFftQYGeQy5XhHndFXpPOjqI0wiOPgT0Xz9zAjZ6YCYWzsJ0NP3DcTQdbM
+          JHSoz0WO6h1gzaLb0MOpJM9mlYjHfg183DcMThVjXhXpys2Kj935aGpMKkZqbeUJ
+          bUpoRqKTTjMP8jLY9wn97wglWSNpQGvCTHjS8/8F6zmTZ4wDFXi2682OymrMCYCj
+          y4C8z4q64J4TZfBRqYtEUx/0poNf2kvpz6uzEJKbVWD4cFAM0pZ4k27PTZ/NIQft
+          hLZ88GKFur4hpT7sxxfl7nIzE33WmeXhQP+lmCvHWbqVNLmBx1slqcIg2t4Aho4o
+          5hQyVRtGP1Cpy+cTdnsEo03iWM1RM1+1QVn8oo8aBCpCn2e5ivETYX/9DFkNBj7u
+          aEMDIWk9g5SXbKuTIzfCWgf1oYADMnKRgQ==
+          -----END CERTIFICATE-----
+          CERT
+          openssl x509 -in recipient.crt -checkend 86400 -noout
+          openssl x509 -in recipient.crt -outform DER > recipient.der
+          printf '%s  recipient.der\n' 1a08a8ec68b8f5e02b285db358699756376d87fc4d3dd39fe45bf7c921aed472 | sha256sum -c -
+      - uses: bioblaze/sslcom-code-signer@57740ed8de661c667ea10e29fca4b1dab12ad560
+        with:
+          command: sign
+          username: ${{ secrets.ES_USERNAME }}
+          password: ${{ secrets.ES_PASSWORD }}
+          credential_id: ${{ secrets.CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ES_TOTP_SECRET }}
+          file_path: export/BlaziumLauncher.exe
+          output_path: signed
+          environment_name: PROD
+      - name: Verify the Authenticode signature and seal a one-day copy
+        run: |
+          set -euo pipefail
+          test -s signed/BlaziumLauncher.exe
+          test "$(stat -c %s signed/BlaziumLauncher.exe)" -gt "$(stat -c %s export/BlaziumLauncher.exe)"
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y osslsigncode
+          osslsigncode verify -CAfile /etc/ssl/certs/ca-certificates.crt -in signed/BlaziumLauncher.exe
+          sha256sum signed/BlaziumLauncher.exe >> "$GITHUB_STEP_SUMMARY"
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in signed/BlaziumLauncher.exe -out trial.cms recipient.crt
+          sha256sum trial.cms >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-trial-1312-encrypted
+          path: trial.cms
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0

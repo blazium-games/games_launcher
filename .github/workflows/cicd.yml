@@ -3,6 +3,10 @@ name: Build and publish the launcher
 on:
   push:
     branches: [main]
+    # A workflow-only trial review must never publish a new Launcher.
+    paths-ignore:
+      - .github/workflows/cicd.yml
+      - .github/workflows/launcher-trial.yml
   pull_request:
   workflow_dispatch:
 

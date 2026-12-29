@@ -639,8 +639,13 @@ func plays_in_browser(listing: Dictionary, game_uid: String = "") -> bool:
 
 
 func _browser_only(listing: Dictionary, game_uid: String = "") -> bool:
-	if str(pick_download(listing, "", os_name())["file_uid"]) != "":
+	if not Session.browser_open(game_uid):
 		return false
+	if Session.no_install_text(game_uid) == "" and str(pick_download(listing, "", os_name())["file_uid"]) != "":
+		return false
+	# The browser may keep an older build than the file list shows, so the notice decides.
+	if not Session.sale_notice(game_uid).is_empty():
+		return true
 	if browser_instead(listing.get("files", []), os_name()):
 		return true
 	# Developer inventory lists only desktop files. The live library records

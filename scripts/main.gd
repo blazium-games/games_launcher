@@ -1266,6 +1266,10 @@ func _locked_page(uid: String, title: String) -> void:
 	_set_title(title)
 	var lock := Session.safety_lock(uid)
 	_host().add_child(_lock_box(Session.sale_notice(uid) if lock.is_empty() else lock))
+	if Installs.plays_in_browser({}, uid):
+		_action("Play in your browser", func () -> void:
+			_open_store_page(Installs.browser_url(uid))
+		)
 	if Installs.is_installed(uid):
 		_action("Uninstall", func () -> void:
 			_confirm_uninstall(uid, title)
@@ -1536,7 +1540,6 @@ func _play(uid: String) -> void:
 		box.add_child(_lock_box(notice))
 	if closed != "":
 		missing = closed
-		in_browser = in_browser and is_same(notice.get("can_play_in_browser"), true)
 	if team_builds:
 		_team_builds(box, uid, listing, state)
 	elif state == "stopped" and missing != "":
@@ -2216,7 +2219,7 @@ func _team_builds(box: VBoxContainer, uid: String, listing: Dictionary, state: S
 		builds.add_child(_press(label, "PrimaryButton" if channel == followed else "Button", func () -> void:
 			Shell.confirm_install(uid, channel)
 		))
-	if (followed in Session.FOLLOW_CHANNELS and not LabPolicy.store_hidden()
+	if (followed in Session.FOLLOW_CHANNELS and not LabPolicy.store_hidden() and Session.browser_open(uid)
 			and Installs.pick_from_rows(rows, followed, "web") != ""):
 		builds.add_child(_press("Play in your browser", "Button", func () -> void:
 			_open_store_page(Installs.browser_url(uid))
@@ -2277,13 +2280,13 @@ func _owned_row(row: Dictionary) -> void:
 	var ask := state == "stopped" and not team and closed == ""
 	var listing := Session.files(uid) if ask else {}
 	var missing := Installs.no_download_text(listing, "", uid) if ask else ""
-	var in_browser := ask and Installs.plays_in_browser(listing, uid)
+	var in_browser := state == "stopped" and not team and Installs.plays_in_browser(listing, uid)
 	if missing != "" and not in_browser:
 		box.add_child(_line(missing))
 	var actions := HFlowContainer.new()
 	actions.add_theme_constant_override("h_separation", 8)
 	actions.add_theme_constant_override("v_separation", 8)
-	if turned_off or (closed != "" and state == "stopped"):
+	if turned_off or (closed != "" and state == "stopped" and not in_browser):
 		pass
 	elif team and state == "stopped":
 		actions.add_child(_press("Choose build", "PrimaryButton", func () -> void:

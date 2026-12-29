@@ -177,6 +177,78 @@ func _run() -> void:
 	host.rows = [manager.duplicate()]
 	host.rows[0].can_manage = false
 	check(not session.play_options(GAME).play, "a source string without active membership cannot unlock a build")
+	var prior := paid.duplicate()
+	prior.merge({"project_role": "developer", "team_access": true, "trial": true, "trial_expires_at": "later"})
+	var cached: Dictionary = session._offline_library({"library": [prior]}).library[0]
+	check(cached.owned and cached.license_uid == "license", "paid row keeps its license")
+	check(not cached.has("project_role") and not cached.has("team_access") and not cached.has("trial") and not cached.has("trial_expires_at"), "offline copy has no temporary grants")
+	check(prior.has("project_role"), "live row is untouched")
+	var developer := manager.duplicate()
+	developer.merge({"can_manage": false, "project_role": "developer", "has_browser_build": true, "vanity_name": ""}, true)
+	var hidden_page: Dictionary = session._scripted.get_game_overview
+	var public_asset := {"uid": GAME, "visibility": "public", "status": "release", "price_cents": 0}
+	session._scripted.get_game_overview = {"asset": public_asset}
+	host.rows = [paid]
+	check(session.play_options(GAME).play and session.may_start_build(GAME, "stable"), "free stable install before invitation")
+	host.rows = [paid, developer]
+	listing.merge({"game_uid": GAME, "channel": "dev", "files": [build]}, true)
+	check(session.play_options(GAME).play and session.may_start_build(GAME, "stable"), "free public stable install survives joining the team")
+	for stage in ["alpha", "beta"]:
+		public_asset.status = stage
+		check(not session.may_start_build(GAME, "stable"), "team membership is not a preview seat")
+	public_asset.status = "release"
+	public_asset.price_cents = 500
+	check(not session.may_start_build(GAME, "stable"), "a paid public game requires a purchase")
+	session._scripted.get_game_overview = hidden_page
+	session._free_games.clear()
+	check(session.play_options(GAME).play and not session.owns(GAME), "live Developer access is not ownership")
+	check(not session.manages(GAME) and not session.follow_team_channel(GAME, "alpha").is_empty(), "testing cannot manage channels")
+	check(installs.pick_listed_file(listing, "") == "current", "explicit dev channel reaches ordinary Install")
+	var web_only := {"game_uid": GAME, "channel": "dev", "manager": false, "files": []}
+	check(not installs.plays_in_browser(listing, GAME), "a matching desktop file takes priority")
+	check(installs.plays_in_browser(web_only, GAME), "browser-only Developer game has a Play action")
+	check(installs.no_download_text(web_only, "", GAME) == installs.BROWSER_TEXT, "browser-only advice matches the action")
+	check(installs.browser_url(GAME) == "https://ourstudio.blazium.games/" + GAME + "#play", "no vanity uses the game ID")
+	check(not installs.plays_in_browser(web_only, PAID), "inventory must belong to the selected game")
+	for change in [{"channel": "stable"}, {"manager": true}, {"error": "unavailable"}, {"files": null}]:
+		var stale := web_only.duplicate()
+		stale.merge(change, true)
+		check(not installs.plays_in_browser(stale, GAME), "no fallback on invalid or replaced inventory")
+	check(installs._prepare(GAME, "current", "dev").ok, "approved Developer build passes preflight")
+	var existing := {"channel": "stable", "file_uid": "retail"}
+	var changed_user: Dictionary = installs.actions_for_record(GAME, existing, listing)
+	check(not changed_user.play and changed_user.offer.get("channel") == "dev", "the new account can switch to its permitted test build")
+	check(installs.actions_for_record(GAME, existing, web_only).browser, "an unusable desktop install must not hide browser play")
+	var other_game := listing.duplicate()
+	other_game.game_uid = PAID
+	check(installs.actions_for_record(GAME, existing, other_game).offer.is_empty(), "do not switch from an unrelated inventory")
+	session._scripted.get_game_overview = {"asset": {"uid": GAME, "visibility": "public", "price_cents": 0, "status": "release"}}
+	var free_install: Dictionary = installs.actions_for_record(GAME, existing, listing)
+	check(free_install.play and free_install.offer.get("channel") == "dev", "a free copy keeps Play beside the manual dev switch")
+	check(installs.plan_update(existing, listing, installs.os_name()).is_empty(), "no automatic move to dev")
+	check(installs.actions_for_record(GAME, existing, other_game).offer.is_empty(), "no switch on an unrelated listing with a free install")
+	session._scripted.get_game_overview = hidden_page
+	session._free_games.clear()
+	check(session.may_start_build(GAME, "dev") and not session.may_start_build(GAME, "custom"), "only dev for a testing grant")
+	host.online = false
+	check(not session.may_play(GAME, true) and session.owns(PAID), "offline keeps the purchase but drops the grant")
+	check(not installs.plays_in_browser(web_only, GAME), "cached results cannot restore a Developer browser action")
+	host.online = true
+	check(session.play_options(GAME).play, "the live grant can return")
+	host.rows = [paid]
+	check(not session.may_play(GAME, true) and not session.may_start_build(GAME, "dev"), "expired grant is absent from the next live page")
+	check(installs.actions_for_record(GAME, existing, listing).offer.is_empty(), "stale file rows cannot offer a switch after removal")
+	var old_dev := {"channel": "dev", "file_uid": "previous"}
+	check(installs.actions_for_record(GAME, old_dev, listing).offer.is_empty(), "stale file rows cannot offer a dev update after removal")
+	check(not installs.plays_in_browser(web_only, GAME), "a prior dev listing is insufficient after revocation")
+	host.rows = [developer]
+	check(session.play_options(GAME).play, "first account has the grant")
+	session.forget_account_memory()
+	host.rows = [paid.duplicate()]
+	host.rows[0].game_uid = GAME
+	check(session.may_play(GAME, true) and session.may_start_build(GAME, "stable"), "next account keeps its purchase")
+	check(not session.may_start_build(GAME, "dev"), "the purchase cannot start a prior account's development build")
+	check(not installs.plays_in_browser(web_only, GAME), "an unrelated license cannot reuse a Developer browser action")
 	listing.manager = true
 	session.invalidate_library()
 	check(session.manages(GAME), "the first account manages this project")

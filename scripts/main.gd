@@ -1271,8 +1271,8 @@ func _install(uid: String, channel: String) -> void:
 	var picked := Installs.pick_download(listing, channel, Installs.os_name())
 	var file_uid := str(picked["file_uid"])
 	if file_uid.is_empty():
-		_note(Installs.no_download_text(listing, channel))
-		if Installs.plays_in_browser(listing):
+		_note(Installs.no_download_text(listing, channel, uid))
+		if Installs.plays_in_browser(listing, uid):
 			_action("Play in your browser", func () -> void:
 				_open_store_page(Installs.browser_url(uid))
 			)
@@ -1325,7 +1325,8 @@ func _install_prompt(uid: String, channel: String) -> void:
 	var wanted := channel.strip_edges().to_lower()
 	# Asks for the library again first, so the offer below follows today's access.
 	var access := Session.play_options(uid)
-	var offer := Installs.offer_for(uid)
+	var actions := Installs.installed_actions(uid)
+	var offer: Dictionary = actions.offer
 	if wanted != "" and str(offer.get("channel", wanted)) != wanted:
 		offer = {}
 	var record := Installs.read_record(uid)
@@ -1367,7 +1368,7 @@ func _install_prompt(uid: String, channel: String) -> void:
 			_action(Installs.offer_label(offer), func () -> void:
 				Shell.install_game(uid, next)
 			)
-			if not Installs.is_mod(uid):
+			if actions.play and not Installs.is_mod(uid):
 				_action("Play current version", func () -> void:
 					_launch(uid)
 				)
@@ -1375,10 +1376,20 @@ func _install_prompt(uid: String, channel: String) -> void:
 		"installed":
 			_set_title(title)
 			_body.add_child(_line("%s is already installed." % title))
-			if not Installs.is_mod(uid):
+			if actions.play and not Installs.is_mod(uid):
 				_action("Play", func () -> void:
 					_launch(uid)
 				)
+			if not actions.play and not Installs.is_mod(uid):
+				if actions.browser:
+					_action("Play in your browser", func () -> void:
+						_open_store_page(Installs.browser_url(uid))
+					)
+				else:
+					_action("Back to library", func () -> void:
+						Shell.show_page("library")
+					)
+				return
 			_action("Reinstall", func () -> void:
 				Shell.install_game(uid, str(record.get("channel", "")))
 			)
@@ -1389,17 +1400,17 @@ func _install_prompt(uid: String, channel: String) -> void:
 			_action("Switch to %s" % wanted, func () -> void:
 				Shell.install_game(uid, channel)
 			)
-			if not Installs.is_mod(uid):
+			if actions.play and not Installs.is_mod(uid):
 				_action("Play current version", func () -> void:
 					_launch(uid)
 				)
 			return
 	var listing := Session.files(uid)
-	var missing := Installs.no_download_text(listing, channel)
+	var missing := Installs.no_download_text(listing, channel, uid)
 	if missing != "":
 		_set_title(title)
 		_body.add_child(_line(missing))
-		if Installs.plays_in_browser(listing):
+		if Installs.plays_in_browser(listing, uid):
 			_action("Play in your browser", func () -> void:
 				_open_store_page(Installs.browser_url(uid))
 			)
@@ -1460,8 +1471,11 @@ func _play(uid: String) -> void:
 	var row := Session.library_row(uid)
 	var pills := HFlowContainer.new()
 	pills.add_theme_constant_override("h_separation", 8)
-	pills.add_child(Brand.status_pill(_library_state(uid), _library_tone(uid)))
-	if row.get("can_manage") == true:
+	var listing := Session.files(uid)
+	var actions := Installs.installed_actions(uid, listing)
+	var offer: Dictionary = actions.offer
+	pills.add_child(Brand.status_pill(_library_state(uid, offer), _library_tone(uid, offer)))
+	if row.get("can_manage") == true or Session.is_team_row(row):
 		pills.add_child(Brand.status_pill("Team access", "accent"))
 	var seat := Session.seat_label(row)
 	if seat != "":
@@ -1470,11 +1484,10 @@ func _play(uid: String) -> void:
 	if played != "":
 		pills.add_child(Brand.label(played, "Muted"))
 	box.add_child(pills)
-	var listing := Session.files(uid)
 	var team_builds: bool = (row.get("can_manage") == true and Session.library_is_live()
 			and listing.get("manager") == true and Session.ok(listing))
-	var in_browser := Installs.plays_in_browser(listing)
-	var missing := Installs.no_download_text(listing)
+	var in_browser := Installs.plays_in_browser(listing, uid)
+	var missing := Installs.no_download_text(listing, "", uid)
 	if team_builds:
 		_team_builds(box, uid, listing, state)
 	elif state == "stopped" and missing != "":
@@ -1486,8 +1499,7 @@ func _play(uid: String) -> void:
 	card.add_child(box)
 	_body.add_child(card)
 	_mods(uid)
-	var offer := Installs.offer_for(uid)
-	if state == "stopped" and in_browser and not team_builds:
+	if not team_builds and ((state == "stopped" and in_browser) or (state == "installed" and actions.browser)):
 		_action("Play in your browser", func () -> void:
 			_open_store_page(Installs.browser_url(uid))
 		)
@@ -1495,7 +1507,7 @@ func _play(uid: String) -> void:
 		_action("Install", func () -> void:
 			Shell.install_game(uid, "")
 		)
-	elif state == "installed" and not Installs.is_mod(uid):
+	elif state == "installed" and actions.play and not Installs.is_mod(uid):
 		_action("Play", func () -> void:
 			_launch(uid)
 		)
@@ -2190,8 +2202,10 @@ func _owned_row(row: Dictionary) -> void:
 	box.add_child(title)
 	var pills := HFlowContainer.new()
 	pills.add_theme_constant_override("h_separation", 8)
-	pills.add_child(Brand.status_pill(_library_state(uid), _library_tone(uid)))
-	if row.get("can_manage") == true:
+	var choices := Installs.installed_actions(uid)
+	var offer: Dictionary = choices.offer
+	pills.add_child(Brand.status_pill(_library_state(uid, offer), _library_tone(uid, offer)))
+	if row.get("can_manage") == true or Session.is_team_row(row):
 		pills.add_child(Brand.status_pill("Team access", "accent"))
 	var seat := Session.seat_label(row)
 	if seat != "":
@@ -2204,8 +2218,8 @@ func _owned_row(row: Dictionary) -> void:
 	# The picker loads fresh files when opened. Avoid one inventory call per team game.
 	var team: bool = row.get("can_manage") == true and Session.library_is_live()
 	var listing := Session.files(uid) if state == "stopped" and not team else {}
-	var missing := Installs.no_download_text(listing) if state == "stopped" and not team else ""
-	var in_browser := state == "stopped" and Installs.plays_in_browser(listing)
+	var missing := Installs.no_download_text(listing, "", uid) if state == "stopped" and not team else ""
+	var in_browser := state == "stopped" and Installs.plays_in_browser(listing, uid)
 	if missing != "" and not in_browser:
 		box.add_child(_line(missing))
 	var actions := HFlowContainer.new()
@@ -2215,7 +2229,7 @@ func _owned_row(row: Dictionary) -> void:
 		actions.add_child(_press("Choose build", "PrimaryButton", func () -> void:
 			Shell.show_play_card(uid)
 		))
-	elif in_browser:
+	elif in_browser or (state == "installed" and choices.browser):
 		actions.add_child(_press("Play in your browser", "PrimaryButton", func () -> void:
 			_open_store_page(Installs.browser_url(uid))
 		))
@@ -2223,11 +2237,10 @@ func _owned_row(row: Dictionary) -> void:
 		actions.add_child(_press("Install", "PrimaryButton", func () -> void:
 			Shell.install_game(uid, "")
 		))
-	elif state == "installed" and not Installs.is_mod(uid):
+	elif state == "installed" and choices.play and not Installs.is_mod(uid):
 		actions.add_child(_press("Play", "PrimaryButton", func () -> void:
 			_launch(uid)
 		))
-	var offer := Installs.offer_for(uid)
 	if not offer.is_empty():
 		var update_channel := str(offer.get("channel", "stable"))
 		actions.add_child(_press(Installs.offer_label(offer), "Button", func () -> void:
@@ -2247,8 +2260,7 @@ func _owned_row(row: Dictionary) -> void:
 	_body.add_child(card)
 
 
-func _library_state(uid: String) -> String:
-	var offer := Installs.offer_for(uid)
+func _library_state(uid: String, offer: Dictionary) -> String:
 	if not offer.is_empty():
 		return "%s available" % str(offer["channel"]).capitalize() if offer.has("from") else "Update available"
 	match Installs.status(uid):
@@ -2279,8 +2291,8 @@ func _screensaver_note(result: Dictionary, ok_text: String) -> void:
 		_note(_err(result))
 
 
-func _library_tone(uid: String) -> String:
-	if not Installs.offer_for(uid).is_empty() or Installs.status(uid) == "running":
+func _library_tone(uid: String, offer: Dictionary) -> String:
+	if not offer.is_empty() or Installs.status(uid) == "running":
 		return "accent"
 	if Installs.status(uid) == "installed":
 		return "ok"

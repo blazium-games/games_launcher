@@ -548,7 +548,36 @@ func team_access(game_uid: String) -> bool:
 
 
 func is_team_row(row: Dictionary) -> bool:
-	return library_is_live() and row.get("source") == "developer" and row.get("can_manage") == true
+	if not library_is_live() or not is_same(row.get("source"), "developer") or row.get("content_disabled", false):
+		return false
+	if is_same(row.get("can_manage"), true):
+		return true
+	return (is_same(row.get("project_role"), "developer") and is_same(row.get("can_manage"), false)
+			and is_same(row.get("owned"), false) and is_same(row.get("license_uid"), ""))
+
+
+## A free game or a purchase does not authorize an installed development build.
+## All launch paths refresh team access in may_play before checking the local record.
+func may_start_build(game_uid: String, channel: String) -> bool:
+	var testing: bool = team_access(game_uid) and library_row(game_uid).get("can_manage") == false
+	if channel != "dev":
+		if not testing:
+			return true
+		if channel != "stable":
+			return false
+		# A Developer may already have a free stable install. Check its public
+		# listing independently. needs_access() exempts team members from preview gates.
+		var body := overview(game_uid)
+		var asset: Variant = body.get("asset")
+		return (asset is Dictionary and is_same(asset.get("uid"), game_uid)
+				and is_same(asset.get("visibility"), "public") and price_is_free(body)
+				and _zero_price(asset.get("price_cents"))
+				and asset.get("status") in ["release", "development", "prototype", "archived", "onhold", "cancelled"])
+	var listing := files(game_uid)
+	if not ok(listing) or not is_same(listing.get("game_uid"), game_uid):
+		return false
+	return is_same(listing.get("manager"), true) or (testing and is_same(listing.get("manager"), false)
+			and is_same(listing.get("channel"), "dev"))
 
 
 func library_row(game_uid: String) -> Dictionary:
@@ -1055,7 +1084,9 @@ func _offline_library(body: Dictionary) -> Dictionary:
 		var kept := []
 		for row in copy[key]:
 			if row is Dictionary and row.get("source") != "developer":
-				row.erase("can_manage")
+				for field in row.keys():
+					if field in ["can_manage", "project_role", "team_access", "trial"] or str(field).begins_with("trial_"):
+						row.erase(field)
 				kept.append(row)
 		copy[key] = kept
 	return copy

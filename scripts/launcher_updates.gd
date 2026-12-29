@@ -10,6 +10,8 @@ const CliTools := preload("res://scripts/cli_tools.gd")
 const CliProcess := preload("res://scripts/cli_process.gd")
 const LabPolicy := preload("res://scripts/lab_policy.gd")
 
+const PORTABLE_UPDATE := "Download a new copy to update."
+const PORTABLE_PAGE := "https://blazium.games/app"
 const PRODUCT_ORDER := ["launcher", "cli", "crash_reporter"]
 const PRODUCT_LABELS := {
 	"launcher": "BlaziumLauncher",
@@ -134,15 +136,21 @@ func install_dir() -> String:
 	return OS.get_executable_path().get_base_dir()
 
 
+func is_portable_copy() -> bool:
+	return OS.get_name() == "Linux" and FileAccess.file_exists(
+		OS.get_executable_path().get_base_dir().path_join(".blazium-appimage")
+	)
+
+
 func launcher_update_outstanding(products: Array) -> bool:
 	return _find_product_status(products, "launcher") != null
 
 
-func build_update_queue(products: Array, dismissed: Dictionary) -> Array:
+func build_update_queue(products: Array, dismissed: Dictionary, portable: bool = false) -> Array:
 	var launcher_outstanding := launcher_update_outstanding(products) and not dismissed.has("launcher")
 	var queue: Array = []
 	for name in PRODUCT_ORDER:
-		if (name == "cli" or name == "crash_reporter") and launcher_outstanding:
+		if (name == "cli" or name == "crash_reporter") and (launcher_outstanding or portable):
 			continue
 		if dismissed.has(name):
 			continue
@@ -207,7 +215,7 @@ func check_and_prompt(clear_session_dismissals: bool = false) -> void:
 		launcher_update_outstanding(products) and _find_product_status(products, "crash_reporter") != null
 	)
 	_products = products
-	_queue = build_update_queue(products, _dismissed)
+	_queue = build_update_queue(products, _dismissed, is_portable_copy())
 	if _queue.is_empty():
 		_last_summary = check_status_summary(products, _queue)
 		_say_summary()
@@ -278,6 +286,9 @@ func _show_next() -> void:
 	_ensure_dialog()
 	_dialog.title = prompt_title(product)
 	_dialog.ok_button_text = "Open download page" if package else "Update"
+	if product == "launcher" and is_portable_copy():
+		_dialog.ok_button_text = "Linux x86_64 (AppImage)"
+		body = latest + "\n" + PORTABLE_UPDATE + "\n" + PORTABLE_PAGE
 	_dialog.dialog_text = body
 	_dialog.dialog_autowrap = true
 	_dialog.popup_centered()
@@ -293,7 +304,7 @@ func _on_declined() -> void:
 		_last_summary = "Skipped %s until next relaunch" % str(PRODUCT_LABELS.get(product, product))
 		status_changed.emit(_last_summary)
 		if product == "launcher":
-			_queue = build_update_queue(_products, _dismissed)
+			_queue = build_update_queue(_products, _dismissed, is_portable_copy())
 	_pending = {}
 	call_deferred("_show_next")
 
@@ -312,6 +323,13 @@ func _on_accepted() -> void:
 		_pending = {}
 		call_deferred("_show_next")
 		return
+	if is_portable_copy() and product in ["launcher", "cli", "crash_reporter"]:
+		_last_summary = PORTABLE_UPDATE
+		status_changed.emit(_last_summary)
+		_pending = {}
+		OS.shell_open(PORTABLE_PAGE)
+		call_deferred("_show_next")
+		return
 	status_changed.emit("Updating %s…" % str(PRODUCT_LABELS.get(product, product)))
 	var ok := false
 	match product:
@@ -322,7 +340,7 @@ func _on_accepted() -> void:
 				_last_summary = blocked
 				status_changed.emit(_last_summary)
 				_dismissed["launcher"] = true
-				_queue = build_update_queue(_products, _dismissed)
+				_queue = build_update_queue(_products, _dismissed, is_portable_copy())
 				_pending = {}
 				call_deferred("_show_next")
 				return
@@ -341,7 +359,7 @@ func _on_accepted() -> void:
 				_last_summary = friendly_update_error(_last_error)
 				status_changed.emit(_last_summary)
 				_dismissed["launcher"] = true
-				_queue = build_update_queue(_products, _dismissed)
+				_queue = build_update_queue(_products, _dismissed, is_portable_copy())
 				_pending = {}
 				call_deferred("_show_next")
 				return
@@ -874,6 +892,8 @@ func _http(url: String, file: String = "", seconds: float = 180.0) -> Dictionary
 func update_cli() -> Dictionary:
 	if updates_managed():
 		return {"ok": false, "error": LabPolicy.UPDATES_OFF}
+	if is_portable_copy():
+		return {"ok": false, "error": PORTABLE_UPDATE + " " + PORTABLE_PAGE}
 	if _cli_busy:
 		return {"ok": false, "error": "Another command line tools job is running."}
 	if resolve_cli() == "":

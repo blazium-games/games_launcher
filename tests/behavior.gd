@@ -79,6 +79,11 @@ func _launcher_updates(updates: Node) -> void:
 	var queue: Array = updates.build_update_queue(products, {})
 	check(queue.size() == 1 and str(queue[0].get("product", "")) == "launcher", "launcher update skips bundled tools")
 	var dismissed := {"launcher": true}
+	var portable: Array = updates.build_update_queue(products, {}, true)
+	check(portable.size() == 1 and portable[0].product == "launcher", "portable update is a single download")
+	check(updates.build_update_queue(products, dismissed, true).is_empty(), "no separate updates inside a portable image")
+	check(updates.packaged_update_block("/home/test/Games", "Linux") == "", "unpackaged Linux is unchanged")
+	check(updates.packaged_update_block("C:/Games", "Windows") == "", "Windows setup is unchanged")
 	var skipped: Array = updates.build_update_queue(products, dismissed)
 	check(skipped.size() == 2, "dismissed launcher still offers cli and crash reporter")
 	check(str(skipped[0].get("product", "")) == "cli" and str(skipped[1].get("product", "")) == "crash_reporter", "bundled tools follow a declined launcher update")

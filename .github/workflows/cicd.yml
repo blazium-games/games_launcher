@@ -10,6 +10,23 @@ permissions:
   contents: read
 
 jobs:
+  appimage-smoke:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Test portable packaging with released Linux binaries
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libasound2 libfontconfig1 libxcursor1 libxinerama1 libxi6 libxrandr2 libgl1
+          bash ci/check_appimage.sh
+
   # MAJOR.MINOR comes from VERSION_BASE and the patch counts commits since it last changed, so
   # every push to main has a version nobody has shipped before.
   version:
@@ -41,6 +58,9 @@ jobs:
           test -f scenes/chat_window.tscn
           test -f packaging/windows/blazium-games.iss
           test -f packaging/linux/nfpm.yaml
+          test -f packaging/linux/build_appimage.sh
+          test -f packaging/linux/appimage/blazium-games.desktop
+          test -f packaging/linux/appimage/blazium-games.png
           grep -q 'B1A21E00-6A4E-4C3A-9F10-6A7E1A0C4D21' packaging/windows/blazium-games.iss
           grep -q '39220' project.godot
           grep -q 'crash_reporter/endpoint="https://api.blazium.online/api/v1/public/crashes"' project.godot
@@ -62,8 +82,14 @@ jobs:
             sudo apt-get install -y libasound2t64
           fi
           python3 -m pip install --user pytest || python3 -m pip install --break-system-packages pytest
-          python3 -m pytest -q tests/python
-          python3 ci/run_godot_tests.py
+          # Fork pull requests do not receive this secret, and games_module is private.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "${{ github.event.pull_request.head.repo.fork }}" == true ]]; then
+            echo "GAMES_MODULE_READ_TOKEN is not available. Skipping tests that download the editor."
+            BLAZIUM_SKIP_ENGINE_TESTS=1 python3 -m pytest -q tests/python
+          else
+            python3 -m pytest -q tests/python
+            python3 ci/run_godot_tests.py
+          fi
 
   export:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -554,33 +580,43 @@ jobs:
           "${nfpm_dir}"/nfpm package --config nfpm.generated.yaml --packager deb --target "${GITHUB_WORKSPACE}/dist/blazium-games_${VERSION}_amd64.deb"
           cd "${GITHUB_WORKSPACE}"
           test -f "dist/blazium-games_${VERSION}_amd64.deb"
+      - name: Build AppImage
+        if: steps.linux-export.outcome == 'success'
+        run: |
+          set -euo pipefail
+          packaging/linux/build_appimage.sh \
+            --source export \
+            --version "$VERSION" \
+            --output "dist/BlaziumLauncher-${VERSION}-x86_64.AppImage"
+          ci/smoke_appimage.sh "dist/BlaziumLauncher-${VERSION}-x86_64.AppImage"
       - name: Install, upgrade and remove the deb in a clean container
         if: steps.linux-export.outcome == 'success'
         run: |
           set -euo pipefail
           chmod +x packaging/linux/smoke_test.sh
           docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/packaging/linux/smoke_test.sh:/smoke_test.sh:ro" debian:12-slim sh /smoke_test.sh "/dist/blazium-games_${VERSION}_amd64.deb"
-      - name: Sign deb when the key exists
+      - name: Sign and verify the Debian package and AppImage
         if: steps.linux-export.outcome == 'success'
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          if [ -z "${GPG_PRIVATE_KEY}" ]; then
-            echo "Signing skipped. Publishing the unsigned package."
-            exit 0
-          fi
+          test -n "$GPG_PRIVATE_KEY"
           umask 077
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
-          gpg --detach-sign --armor "dist/blazium-games_${VERSION}_amd64.deb"
+          for package in "dist/blazium-games_${VERSION}_amd64.deb" "dist/BlaziumLauncher-${VERSION}-x86_64.AppImage"; do
+            gpg --batch --detach-sign --armor "$package"
+            gpg --batch --verify "$package.asc" "$package"
+          done
       - name: Record templates provenance
         if: steps.linux-export.outcome == 'success'
         run: |
           set -euo pipefail
-          installers=(dist/blazium-games_${VERSION}_amd64.deb)
-          if [ -f dist/blazium-games_${VERSION}_amd64.deb.asc ]; then
-            installers+=(dist/blazium-games_${VERSION}_amd64.deb.asc)
-          fi
+          installers=(
+            "dist/blazium-games_${VERSION}_amd64.deb"
+            "dist/BlaziumLauncher-${VERSION}-x86_64.AppImage"
+          )
+          installers+=("dist/blazium-games_${VERSION}_amd64.deb.asc" "dist/BlaziumLauncher-${VERSION}-x86_64.AppImage.asc")
           python3 ci/templates_pin.py record --file export/BlaziumLauncher \
             --editor blazium.linuxbsd.editor.x86_64 \
             --template blazium.linuxbsd.template_release.x86_64 \
@@ -633,11 +669,12 @@ jobs:
           repo = os.environ["GITHUB_REPOSITORY"]
           base = f"https://github.com/{repo}/releases/download/{tag}"
           mapping = [
-              (f"BlaziumLauncher-Setup-{version}.exe", "windows", "x86_64"),
-              (f"blazium-games_{version}_amd64.deb", "linux", "x86_64"),
+              (f"BlaziumLauncher-Setup-{version}.exe", "windows", "x86_64", "exe"),
+              (f"blazium-games_{version}_amd64.deb", "linux", "x86_64", "deb"),
+              (f"BlaziumLauncher-{version}-x86_64.AppImage", "linux", "x86_64", "appimage"),
           ]
           downloads = []
-          for name, platform, arch in mapping:
+          for name, platform, arch, kind in mapping:
               path = dist / name
               if not path.is_file():
                   continue
@@ -645,6 +682,7 @@ jobs:
               downloads.append({
                   "platform": platform,
                   "arch": arch,
+                  "format": kind,
                   "filename": name,
                   "download_url": f"{base}/{name}",
                   "sha256": hashlib.sha256(data).hexdigest(),
@@ -707,6 +745,7 @@ jobs:
             echo "No installers are listed for the CDN."
             exit 1
           fi
+          names+=("blazium-games_${VERSION}_amd64.deb.asc" "BlaziumLauncher-${VERSION}-x86_64.AppImage.asc")
           # Installers first, catalog last: a client never reads a catalog whose files are missing.
           for name in "${names[@]}"; do
             test -f "dist/${name}"
@@ -714,15 +753,15 @@ jobs:
               --endpoint-url "$endpoint" --acl public-read \
               --cache-control "public, max-age=31536000, immutable"
           done
-          aws s3 cp dist/launcher-cdn.json "s3://${DO_SPACE_NAME}/launcher/launcher.json" \
-            --endpoint-url "$endpoint" --acl public-read \
-            --cache-control "no-cache" --content-type application/json
           # Read back what a player will download and compare it with the local file.
           for name in "${names[@]}"; do
             expected="$(sha256sum "dist/${name}" | cut -d' ' -f1)"
             got="$(curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors "https://cdn.blazium.online/launcher/${VERSION}/${name}" | sha256sum | cut -d' ' -f1)"
             test "$expected" = "$got"
           done
+          aws s3 cp dist/launcher-cdn.json "s3://${DO_SPACE_NAME}/launcher/launcher.json" \
+            --endpoint-url "$endpoint" --acl public-read \
+            --cache-control "no-cache" --content-type application/json
           curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors "https://cdn.blazium.online/launcher/launcher.json" -o dist/launcher-live.json
           python3 ci/check_launcher_catalog.py --catalog dist/launcher-live.json --version "$VERSION" --dist dist
           python3 -c 'print("live catalog checked")'
@@ -846,4 +885,4 @@ jobs:
           }
 
           upload_one windows "$(find dist -maxdepth 1 -type f -name '*.exe' | head -n1 || true)"
-          upload_one linux "$(find dist -maxdepth 1 -type f \( -name '*.deb' -o -name '*.AppImage' \) | head -n1 || true)"
+          upload_one linux "$(find dist -maxdepth 1 -type f -name '*.deb' | head -n1 || true)"

@@ -473,7 +473,12 @@ func may_play(game_uid: String, starting := false) -> bool:
 		_free_games.erase(game_uid)
 		library()
 		if not library_is_live():
-			return owns(game_uid)
+			return owns(game_uid) and safety_lock(game_uid).is_empty()
+	elif starting and _library_fresh and owns(game_uid):
+		# Our staff may have turned the game off since the library was read.
+		_library_fresh = false
+	if not safety_lock(game_uid).is_empty():
+		return false
 	if owns(game_uid) or team_access(game_uid):
 		return true
 	if _free_games.has(game_uid):
@@ -483,6 +488,35 @@ func may_play(game_uid: String, starting := false) -> bool:
 		_free_games[game_uid] = true
 		return true
 	return ok(body) and manages(game_uid)
+
+
+## Why our staff turned this game off, or {}. Such a game stays in the library and must not start.
+func safety_lock(game_uid: String) -> Dictionary:
+	return row_lock(library_row(game_uid), "disabled")
+
+
+## A game that is no longer sold, or {}. It still plays. It installs only while can_download is true.
+func sale_notice(game_uid: String) -> Dictionary:
+	return row_lock(library_row(game_uid), "notice")
+
+
+func row_lock(row: Dictionary, key: String) -> Dictionary:
+	var lock: Variant = row.get(key)
+	return lock if lock is Dictionary else {}
+
+
+## Why nothing of this game can be downloaded now, or "".
+func no_install_text(game_uid: String) -> String:
+	var lock := safety_lock(game_uid)
+	if lock.is_empty():
+		lock = sale_notice(game_uid)
+		if lock.is_empty() or is_same(lock.get("can_download"), true):
+			return ""
+	return lock_text(lock)
+
+
+func lock_text(lock: Dictionary) -> String:
+	return str(lock.get("reason", "This game is locked."))
 
 
 ## True for the game's own developer and its admins. They download every build without a library entry,
@@ -521,6 +555,9 @@ func no_access_text(body: Dictionary) -> String:
 
 ## Why this account may not install or start a game.
 func not_yours_text(game_uid: String) -> String:
+	var lock := safety_lock(game_uid)
+	if not lock.is_empty():
+		return lock_text(lock)
 	var body := overview(game_uid)
 	return no_access_text(body) if needs_access(game_uid, body) else "You do not own this game"
 
@@ -592,6 +629,8 @@ func library_row(game_uid: String) -> Dictionary:
 ## again too: a seat can be given or taken on the website while this runs.
 func play_options(game_uid: String) -> Dictionary:
 	invalidate_library()
+	if not safety_lock(game_uid).is_empty():
+		return {"play": false, "buy": false, "join": false, "overview": {}}
 	if owns(game_uid) or team_access(game_uid):
 		return {"play": true, "buy": false, "join": false}
 	var body := overview(game_uid)

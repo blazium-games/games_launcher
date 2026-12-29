@@ -284,6 +284,9 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			var access := Session.play_options(install_uid)
 			if access.join:
 				return {"ok": false, "error": Session.no_access_text(access.overview), "store_url": Session.store_url(access.overview)}
+			var closed: String = Session.no_install_text(install_uid)
+			if closed != "":
+				return {"ok": false, "error": closed}
 			var listing := Session.files(install_uid)
 			var issue := Installs.listing_failure_text(listing)
 			if issue != "":

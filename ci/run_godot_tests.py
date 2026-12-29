@@ -63,6 +63,7 @@ SCRIPTS = [
     "res://tests/accounts.gd",
     "res://tests/team_library.gd",
     "res://tests/developer_browser_play.gd",
+    "res://tests/locked_games.gd",
 ]
 
 

@@ -1239,6 +1239,39 @@ func _store_page_action(body: Dictionary) -> void:
 	)
 
 
+## Why a game is locked, and whom to ask.
+func _lock_box(lock: Dictionary) -> Control:
+	var box := VBoxContainer.new()
+	box.name = "GameLock"
+	box.add_theme_constant_override("separation", 8)
+	box.add_child(_heading(str(lock.get("title", "This game is locked"))))
+	box.add_child(_line(Session.lock_text(lock)))
+	if LabPolicy.store_hidden():
+		return box
+	var links := HFlowContainer.new()
+	links.add_theme_constant_override("h_separation", 8)
+	links.add_theme_constant_override("v_separation", 8)
+	for item: Array in [["Contact the developer", "developer_url"], ["Contact our staff", "support_url"]]:
+		var url := str(lock.get(item[1], ""))
+		if External.allowed(url):
+			links.add_child(_press(item[0], "Button", func () -> void:
+				_open_store_page(url)
+			))
+	box.add_child(links)
+	return box
+
+
+## The page of a game that can't be installed now, or that must not start.
+func _locked_page(uid: String, title: String) -> void:
+	_set_title(title)
+	var lock := Session.safety_lock(uid)
+	_host().add_child(_lock_box(Session.sale_notice(uid) if lock.is_empty() else lock))
+	if Installs.is_installed(uid):
+		_action("Uninstall", func () -> void:
+			_confirm_uninstall(uid, title)
+		)
+
+
 func _open_store_page(url: String) -> void:
 	if not External.open(url):
 		_note("No browser opened. Copy this link: %s" % url)
@@ -1250,6 +1283,9 @@ func _install(uid: String, channel: String) -> void:
 	var access := Session.play_options(uid)
 	if access.join:
 		_join_offer(access.overview)
+		return
+	if Session.no_install_text(uid) != "":
+		_locked_page(uid, Session.display_name(Session.game_title(uid), uid))
 		return
 	if not access.play:
 		if not LabPolicy.may_buy(LabPolicy.active()) or not access.buy:
@@ -1325,6 +1361,9 @@ func _install_prompt(uid: String, channel: String) -> void:
 	var wanted := channel.strip_edges().to_lower()
 	# Asks for the library again first, so the offer below follows today's access.
 	var access := Session.play_options(uid)
+	if not Session.safety_lock(uid).is_empty() or (Session.no_install_text(uid) != "" and not Installs.is_installed(uid)):
+		_locked_page(uid, title)
+		return
 	var actions := Installs.installed_actions(uid)
 	var offer: Dictionary = actions.offer
 	if wanted != "" and str(offer.get("channel", wanted)) != wanted:
@@ -1457,6 +1496,9 @@ func _play(uid: String) -> void:
 	var name := Session.display_name(Session.game_title(uid), uid)
 	_set_title(name)
 	var access := Session.play_options(uid)
+	if not Session.safety_lock(uid).is_empty():
+		_locked_page(uid, name)
+		return
 	if not access.play:
 		_pay_panel(uid, false, access.overview)
 		if Installs.is_installed(uid):
@@ -1488,10 +1530,18 @@ func _play(uid: String) -> void:
 			and listing.get("manager") == true and Session.ok(listing))
 	var in_browser := Installs.plays_in_browser(listing, uid)
 	var missing := Installs.no_download_text(listing, "", uid)
+	var notice := Session.sale_notice(uid)
+	var closed := Session.no_install_text(uid)
+	if not notice.is_empty():
+		box.add_child(_lock_box(notice))
+	if closed != "":
+		missing = closed
+		in_browser = in_browser and is_same(notice.get("can_play_in_browser"), true)
 	if team_builds:
 		_team_builds(box, uid, listing, state)
 	elif state == "stopped" and missing != "":
-		box.add_child(_line(missing))
+		if closed == "":
+			box.add_child(_line(missing))
 	elif state == "stopped":
 		box.add_child(_line("Not on this computer yet. Install it to play."))
 	elif state == "running":
@@ -2217,15 +2267,25 @@ func _owned_row(row: Dictionary) -> void:
 	var state := Installs.status(uid)
 	# The picker loads fresh files when opened. Avoid one inventory call per team game.
 	var team: bool = row.get("can_manage") == true and Session.library_is_live()
-	var listing := Session.files(uid) if state == "stopped" and not team else {}
-	var missing := Installs.no_download_text(listing, "", uid) if state == "stopped" and not team else ""
-	var in_browser := state == "stopped" and Installs.plays_in_browser(listing, uid)
+	var closed := Session.no_install_text(uid)
+	var lock := Session.safety_lock(uid)
+	var turned_off := not lock.is_empty()
+	if not turned_off:
+		lock = Session.sale_notice(uid)
+	if not lock.is_empty():
+		box.add_child(_lock_box(lock))
+	var ask := state == "stopped" and not team and closed == ""
+	var listing := Session.files(uid) if ask else {}
+	var missing := Installs.no_download_text(listing, "", uid) if ask else ""
+	var in_browser := ask and Installs.plays_in_browser(listing, uid)
 	if missing != "" and not in_browser:
 		box.add_child(_line(missing))
 	var actions := HFlowContainer.new()
 	actions.add_theme_constant_override("h_separation", 8)
 	actions.add_theme_constant_override("v_separation", 8)
-	if team and state == "stopped":
+	if turned_off or (closed != "" and state == "stopped"):
+		pass
+	elif team and state == "stopped":
 		actions.add_child(_press("Choose build", "PrimaryButton", func () -> void:
 			Shell.show_play_card(uid)
 		))

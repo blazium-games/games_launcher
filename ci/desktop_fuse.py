@@ -111,8 +111,15 @@ def check(name, version, binary, relaunch=False):
             active = capture("Launcher-shared-computer", wid)
             delta = ImageChops.difference(initial, active).convert("L")
             assert delta.getbbox() and delta.getextrema()[1] > 45
-            click(450, 364)
-            note("shared computer box clicked and restored")
+            click(450, 320)  # Explanatory text moved the checkbox up.
+            restored = capture("Launcher-unchecked", wid)
+            for screen, selected in [(active, True), (restored, False)]:
+                screen.save(home / "option.png")
+                label = run("tesseract", str(home / "option.png"), "stdout", "--psm", "11")
+                assert ("stays on" in label.lower()) == selected, "shared computer state"
+                if not selected:
+                    assert "select to sign out" in label.lower()
+            note("shared computer on and off, contextual instructions verified")
         else:
             if relaunch:
                 assert "optional" not in words.lower(), "previous choice missing"
@@ -139,6 +146,8 @@ def check(name, version, binary, relaunch=False):
             typed = capture(name + "-search", wid)
             diff = ImageChops.difference(projects, typed).convert("L")
             assert diff.crop((80, 0, 600, 90)).getbbox(), "expected a change in the search box"
+            typed.crop((85, 0, 550, 43)).resize((1395, 129)).save(home / "typed.png")
+            note("search text", run("tesseract", str(home / "typed.png"), "stdout", "--psm", "7")[:50])
             note("project search received keyboard input")
             run("xdotool", "key", "ctrl+a", "BackSpace")
         run("xdotool", "key", "Tab", "Tab")

@@ -505,6 +505,12 @@ func row_lock(row: Dictionary, key: String) -> Dictionary:
 	return lock if lock is Dictionary else {}
 
 
+## False when our staff turned the game off, or when it is no longer sold and its notice allows no browser play.
+func browser_open(game_uid: String) -> bool:
+	var notice := sale_notice(game_uid)
+	return safety_lock(game_uid).is_empty() and (notice.is_empty() or is_same(notice.get("can_play_in_browser"), true))
+
+
 ## Why nothing of this game can be downloaded now, or "".
 func no_install_text(game_uid: String) -> String:
 	var lock := safety_lock(game_uid)

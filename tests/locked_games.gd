@@ -162,3 +162,23 @@ func _no_longer_sold() -> void:
 	for page in ["library", "play", "install_prompt"]:
 		main._show(page, {"uid": GAME, "channel": ""})
 		check(_has_button("Install"), "%s installs while downloads are open" % page)
+	# A game for the browser only: the notice decides, whatever the download says.
+	for browser in [true, false]:
+		for download in [false, true]:
+			notice["can_download"] = download
+			notice["can_play_in_browser"] = browser
+			_service({"notice": notice})
+			session._scripted["list_game_files"] = _ok({"channel": "stable", "manager": false, "files": [{"file_uid": "w1", "build_id": "b3",
+				"channel": "stable", "os": "web", "downloadable": true, "latest": true, "scan": "clean"}]})
+			for page in ["library", "play", "install", "install_prompt"]:
+				main._show(page, {"uid": GAME, "channel": ""})
+				await process_frame
+				check(_has_button("Play in your browser") == browser, "%s follows can_play_in_browser %s with can_download %s" % [page, browser, download])
+				check(not _has_button("Install"), "%s offers no install of a browser game" % page)
+	# An older build that only the browser still has is not in the list.
+	notice["can_download"] = false
+	notice["can_play_in_browser"] = true
+	_service({"notice": notice})
+	session._scripted["list_game_files"] = _refused()
+	main._show("library", {})
+	check(_has_button("Play in your browser"), "the library card needs no file list for it")

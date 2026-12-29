@@ -6,7 +6,7 @@ import sys
 import time
 import traceback
 
-from PIL import ImageGrab
+from PIL import ImageGrab, ImageChops
 
 out = Path("proof").resolve()
 packages = Path(sys.argv[1])
@@ -63,11 +63,17 @@ def capture(stem, wid):
     return client
 
 
-def check(name, version, binary):
+def check(name, version, binary, prompt=False):
     file = packages / f"Blazium{name}-{version}-x86_64.AppImage"
+    profile = home / (name + ("-prompt" if prompt else "-default"))
+    profile.mkdir()
+    env = dict(os.environ, HOME=str(profile), XDG_DATA_HOME=str(profile / "data"),
+               XDG_CONFIG_HOME=str(profile / "config"), XDG_CACHE_HOME=str(profile / "cache"))
+    if prompt:
+        name += "-prompt"
     note(name, version, "normal launch as uid", os.getuid())
     with (home / (name + ".log")).open("w") as log:
-        app = sp.Popen([str(file)], cwd=packages, stdout=log, stderr=sp.STDOUT)
+        app = sp.Popen([str(file)], cwd=packages, env=env, stdout=log, stderr=sp.STDOUT)
     try:
         def find_window():
             assert app.poll() is None, f"{name} exited early ({app.returncode})"
@@ -92,6 +98,34 @@ def check(name, version, binary):
         words = run("tesseract", str(home / "client.png"), "stdout", "--psm", "11")
         note("screen text", " ".join(words.split())[:370])
         assert len(words.strip()) > 12, "No readable client content"
+        def click(x, y):
+            run("xdotool", "mousemove", "--window", wid, str(x), str(y))
+            time.sleep(.3)
+            run("xdotool", "click", "1")
+            run("xdotool", "mousemove", "16", "500")
+
+        assert client_rect(wid)[2:] == (1100, 720)
+        if name == "Launcher":
+            assert "shared computer" in words.lower()
+            click(450, 364)
+            active = capture("Launcher-shared-computer", wid)
+            delta = ImageChops.difference(initial, active).convert("L")
+            assert delta.getbbox() and delta.getextrema()[1] > 45
+            click(450, 364)
+            note("shared computer box clicked and restored")
+        elif not prompt:
+            assert "optional" in words.lower()
+            click(450, 615)  # Decline telemetry in the new profile
+            projects = capture("Hub-projects", wid)
+            projects.save(home / "projects.png")
+            labels = run("tesseract", str(home / "projects.png"), "stdout", "--psm", "11")
+            note("after declining", " ".join(labels.split())[:220])
+            assert "optional" not in labels.lower() and "project" in labels.lower()
+            click(254, 83)
+            run("xdotool", "type", "FUSEtrial")
+            typed = capture("Hub-search", wid)
+            assert ImageChops.difference(projects, typed).getbbox()
+            run("xdotool", "key", "ctrl+a", "BackSpace")
         run("xdotool", "key", "Tab", "Tab")
         time.sleep(.5)
         run("wmctrl", "-ir", wid, "-e", "0,100,85,1240,805")
@@ -109,7 +143,23 @@ def check(name, version, binary):
         capture(name + "-restored", wid)
         note("minimized and restored")
         run("wmctrl", "-ic", wid)
-        code = app.wait(timeout=18)
+        for i in range(6):
+            time.sleep(1)
+            if app.poll() is not None:
+                break
+            note("after close", i+1, "visible window", window_for(app.pid))
+            if i == 2:
+                ImageGrab.grab().save(out / (name + "-after-close.png"))
+                if window_for(app.pid):
+                    note("first close kept a window, repeat after dismissing any remaining modal")
+                    run("xdotool", "key", "Escape")
+                    time.sleep(1)
+                    run("wmctrl", "-ic", wid)
+        try:
+            code = app.wait(timeout=24)
+        except sp.TimeoutExpired:
+            note(run("ps", "-o", "pid,stat,comm,etime", "-p", str(app.pid)))
+            raise
         wait_until(lambda: not mount.is_mount(), 12)
         note("window close", code, "mount gone", not mount.is_mount())
         assert code == 0
@@ -130,19 +180,20 @@ def check(name, version, binary):
 
 
 assert os.getuid() != 0
+sp.run(["pulseaudio","--start","--exit-idle-time=-1"], check=False)
 session = sp.Popen(["xfce4-session"], stdout=(home / "session.log").open("w"), stderr=sp.STDOUT)
 failures = []
 try:
     wait_until(desktop, 25)
     time.sleep(3)
     note(run("lsb_release", "-ds"), run("wmctrl", "-m"), run("glxinfo", "-B"))
-    for item in [("Launcher", "0.2.77", "BlaziumLauncher"), ("Hub", "0.1.52", "blazium-hub")]:
+    for item in [("Launcher", "0.2.77", "BlaziumLauncher"), ("Hub", "0.1.52", "blazium-hub"), ("Hub", "0.1.52", "blazium-hub", True)]:
         try:
             check(*item)
         except Exception:
             traceback.print_exc()
-            failures.append(item[0])
-            ImageGrab.grab().save(out / (item[0] + "-failure.png"))
+            failures.append(item[0] + ("-prompt" if len(item) > 3 else ""))
+            ImageGrab.grab().save(out / (failures[-1] + "-failure.png"))
             print(run("wmctrl", "-lpG"))
     assert not failures, failures
 finally:

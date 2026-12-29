@@ -17,7 +17,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 -qq update
-          sudo apt-get -o Acquire::Retries=3 -qq install --no-install-recommends xfce4 xfce4-terminal xvfb xauth xdotool wmctrl dbus-x11 mesa-utils libgl1-mesa-dri libfuse2t64 fuse3 python3-pil x11-utils tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+          sudo apt-get -o Acquire::Retries=3 -qq install --no-install-recommends xfce4 xfce4-terminal xvfb xauth xdotool wmctrl dbus-x11 mesa-utils pulseaudio libgl1-mesa-dri libfuse2t64 fuse3 python3-pil x11-utils tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
           test -c /dev/fuse || sudo modprobe fuse
           ls -l /dev/fuse
           test -r /dev/fuse && test -w /dev/fuse

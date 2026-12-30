@@ -115,8 +115,8 @@ func limit_reached(game: bool) -> bool:
 
 func limit_text(game: bool) -> String:
 	if game:
-		return "You have %d game chats open. Close one to open another." % MAX_GAME_CHATS
-	return "You have %d private chats open. Close one to open another." % MAX_DIRECT_CHATS
+		return Locale.say("You have {0} game chats open. Close one to open another.", [MAX_GAME_CHATS])
+	return Locale.say("You have {0} private chats open. Close one to open another.", [MAX_DIRECT_CHATS])
 
 
 func has(key: String) -> bool:
@@ -388,8 +388,8 @@ func _announce(conv: Dictionary, nick: String, text: String, kind: String) -> vo
 	_notice_ms = now
 	var title := str(conv.get("title", nick))
 	if kind == "invite":
-		notice.emit("%s invited you to play" % nick)
+		notice.emit(Locale.say("{0} invited you to play", [nick]))
 	elif bool(conv.get("game", false)):
-		notice.emit("%s mentioned you in %s" % [nick, title])
+		notice.emit(Locale.say("{0} mentioned you in {1}", [nick, title]))
 	else:
-		notice.emit("New message from %s" % nick)
+		notice.emit(Locale.say("New message from {0}", [nick]))

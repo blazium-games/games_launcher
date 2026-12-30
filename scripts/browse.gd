@@ -221,9 +221,9 @@ func _received(body: Dictionary, page: int) -> void:
 
 func _status() -> void:
 	var n := _rows.size()
-	_count.text = "1 game" if n == 1 else "%d games" % n
+	_count.text = "1 game" if n == 1 else Locale.say("{0} games", [n])
 	if _next != 0 and _total > n:
-		_count.text = "%d of %d games" % [n, _total]
+		_count.text = Locale.say("{0} of {1} games", [n, _total])
 	_more.visible = _next != 0 and not _busy
 	_more.text = "Retry" if _failed else "Load more"
 	if _failed:

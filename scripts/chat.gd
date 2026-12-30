@@ -49,9 +49,11 @@ func _ready() -> void:
 	_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	root.add_child(_empty)
 	_tabs = TabContainer.new()
+	_tabs.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	root.add_child(_tabs)
 	var bar := _tabs.get_tab_bar()
+	bar.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	bar.tab_close_display_policy = TabBar.CLOSE_BUTTON_SHOW_ALWAYS
 	bar.tab_close_pressed.connect(_on_tab_close)
 	_tabs.tab_changed.connect(func (_i: int) -> void: _sync_viewing())
@@ -64,6 +66,8 @@ func _ready() -> void:
 	ChatStore.line_added.connect(_on_line_added)
 	ChatStore.changed.connect(_on_changed)
 	ChatStore.unread_changed.connect(func (_total: int) -> void: _refresh_titles())
+	if not Locale.locale_changed.is_connected(_on_locale):
+		Locale.locale_changed.connect(_on_locale)
 	for key in ChatStore.order:
 		_build(str(key))
 
@@ -189,7 +193,7 @@ func _refresh_titles() -> void:
 				name = fresh
 		var unread := ChatStore.unread_of(str(key))
 		var index: int = _pages[key]["page"].get_index()
-		_tabs.set_tab_title(index, "%s (%d)" % [name, unread] if unread > 0 else name)
+		_tabs.set_tab_title(index, Locale.render("{0} ({1})", [name, unread]) if unread > 0 else name)
 
 
 func _on_tab_close(index: int) -> void:
@@ -219,6 +223,12 @@ func _on_closed(key: String) -> void:
 	_sync_viewing()
 
 
+func _on_locale(_code: String) -> void:
+	for key in _pages.keys():
+		_render(str(key))
+	_refresh_titles()
+
+
 func _on_changed(key: String) -> void:
 	if _pages.has(key):
 		_render(key)
@@ -238,16 +248,14 @@ func _on_line_added(key: String, entry: Dictionary) -> void:
 func _format(entry: Dictionary) -> String:
 	var kind := str(entry.get("kind", "chat"))
 	var text := str(entry.get("text", ""))
-	if kind == "system":
-		return "%s %s\n" % [_clock(int(entry.get("at", 0))), text]
-	if kind == "invite":
-		return "%s %s\n" % [_clock(int(entry.get("at", 0))), text]
+	if kind == "system" or kind == "invite":
+		return "%s %s\n" % [_clock(int(entry.get("at", 0))), Locale.display(text)]
 	var suffix := ""
 	match str(entry.get("state", "sent")):
 		"sending":
-			suffix = " (waiting to send)"
+			suffix = Locale.text(" (waiting to send)")
 		"failed":
-			suffix = " (not sent)"
+			suffix = Locale.text(" (not sent)")
 	return "%s %s: %s%s\n" % [_clock(int(entry.get("at", 0))), str(entry.get("nick", "")), text, suffix]
 
 
@@ -274,7 +282,9 @@ func _sync_join(key: String) -> void:
 	if last_uid == "":
 		return
 	var title := Session.game_title(last_uid)
-	var join := Brand.button("Join %s" % IrcClient.play_invite_label(title), "PrimaryButton")
+	var invite_label := IrcClient.play_invite_label(title)
+	var gloss: Array = [0] if invite_label == "a game" else []
+	var join := Brand.button(Locale.say("Join {0}", [invite_label], gloss), "PrimaryButton")
 	join.name = "Join_" + last_uid
 	join.pressed.connect(func () -> void:
 		Shell.show_play_card(last_uid)
@@ -323,6 +333,7 @@ func _build(key: String) -> void:
 	if not game:
 		var invite := Brand.button("Invite")
 		var pick := OptionButton.new()
+		pick.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 		pick.custom_minimum_size = Vector2(160, 40)
 		for owned in Session.owned_games():
 			if owned is Dictionary:
@@ -338,8 +349,8 @@ func _build(key: String) -> void:
 			if uid.is_empty():
 				return
 			var game_name := Session.display_name(Session.game_title(uid), uid)
-			Confirm.ask("invite", "Invite %s?" % title, "Invite %s to play %s" % [title, game_name], func () -> void:
-				_status.text = "Invite sent to %s" % title if IrcClient.send_invite(title, uid) else "The invite was not sent. Check that chat is connected."
+			Confirm.ask("invite", Locale.say("Invite {0}?", [title]), Locale.say("Invite {0} to play {1}", [title, game_name]), func () -> void:
+				_status.text = Locale.say("Invite sent to {0}", [title]) if IrcClient.send_invite(title, uid) else "The invite was not sent. Check that chat is connected."
 			)
 		)
 		row.add_child(pick)

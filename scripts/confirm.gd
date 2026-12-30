@@ -70,6 +70,7 @@ func ask(id: String, title: String, body: String, action: Callable) -> Dictionar
 	_action = action
 	_title.text = title
 	_body.text = body
+	_body.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED if id == "send" or id == "redeem" else Node.AUTO_TRANSLATE_MODE_INHERIT
 	if _yes != null:
 		_yes.theme_type_variation = "DangerButton" if id == "uninstall" else "PrimaryButton"
 	_panel.visible = true

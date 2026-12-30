@@ -29,6 +29,10 @@ run/main_scene="res://scenes/boot.tscn"
 config/features=PackedStringArray("4.3", "GL Compatibility")
 run/low_processor_mode=true
 
+[internationalization]
+
+locale/fallback="en"
+
 [obfuscation]
 
 ; The launcher is MIT and open. With this on (the engine default) and no obfuscation
@@ -38,6 +42,7 @@ enabled=false
 
 [autoload]
 
+Locale="*res://scripts/locale.gd"
 External="*res://scripts/external.gd"
 Session="*res://scripts/session.gd"
 Images="*res://scripts/images.gd"

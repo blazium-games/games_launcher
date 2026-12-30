@@ -162,13 +162,13 @@ func build_update_queue(products: Array, dismissed: Dictionary, portable: bool =
 
 
 func prompt_title(product: String) -> String:
-	return "%s Update Available" % str(PRODUCT_LABELS.get(product, product))
+	return Locale.say("{0} Update Available", [str(PRODUCT_LABELS.get(product, product))])
 
 
 func prompt_body(product: String, latest: String, current: String, ask: String = "Update now?") -> String:
 	var label := str(PRODUCT_LABELS.get(product, product))
 	var cur := current if not current.is_empty() else "(unknown)"
-	return "%s %s is available (current %s). %s" % [label, latest, cur, ask]
+	return Locale.say("{0} {1} is available (current {2}). {3}", [label, latest, cur, ask], [3])
 
 
 ## True when this computer's policy leaves launcher, blazium-cli and crash reporter updates to its administrator.
@@ -190,7 +190,7 @@ func check_and_prompt(clear_session_dismissals: bool = false) -> void:
 	if take_failed_update():
 		# Ask again at the next start or when the person chooses it, not at once.
 		_dismissed["launcher"] = true
-		_not_updated = NOT_UPDATED % launcher_version()
+		_not_updated = Locale.say("The launcher was not updated. This is still version {0}. To try again, open your profile and choose Check for updates.", [launcher_version()])
 	status_changed.emit("Checking for updates…")
 	var data: Variant = await _run(PackedStringArray([
 		"update", "check",
@@ -279,16 +279,18 @@ func _show_next() -> void:
 	var latest := str(_pending.get("latest_version", ""))
 	var package := product == "launcher" and packaged_update_block(install_dir(), OS.get_name()) != ""
 	var body := prompt_body(product, latest, cur, GET_PACKAGE) if package else prompt_body(product, latest, cur)
+	var pieces: Array = [body]
 	if product == "launcher" and _launcher_includes_cli:
-		body += "\nThis launcher update includes the latest blazium-cli."
+		pieces.append("\nThis launcher update includes the latest blazium-cli.")
 	if product == "launcher" and _launcher_includes_crash_reporter:
-		body += "\nThis launcher update includes the latest Blazium Crash Reporter."
+		pieces.append("\nThis launcher update includes the latest Blazium Crash Reporter.")
+	body = Locale.glue(pieces)
 	_ensure_dialog()
 	_dialog.title = prompt_title(product)
 	_dialog.ok_button_text = "Open download page" if package else "Update"
 	if product == "launcher" and is_portable_copy():
 		_dialog.ok_button_text = "Linux x86_64 (AppImage)"
-		body = latest + "\n" + PORTABLE_UPDATE + "\n" + PORTABLE_PAGE
+		body = Locale.glue([latest, "\n", PORTABLE_UPDATE, "\n", PORTABLE_PAGE])
 	_dialog.dialog_text = body
 	_dialog.dialog_autowrap = true
 	_dialog.popup_centered()
@@ -301,7 +303,7 @@ func _on_declined() -> void:
 	var product := str(_pending.get("product", ""))
 	if not product.is_empty():
 		_dismissed[product] = true
-		_last_summary = "Skipped %s until next relaunch" % str(PRODUCT_LABELS.get(product, product))
+		_last_summary = Locale.say("Skipped {0} until next relaunch", [str(PRODUCT_LABELS.get(product, product))])
 		status_changed.emit(_last_summary)
 		if product == "launcher":
 			_queue = build_update_queue(_products, _dismissed, is_portable_copy())
@@ -330,7 +332,7 @@ func _on_accepted() -> void:
 		OS.shell_open(PORTABLE_PAGE)
 		call_deferred("_show_next")
 		return
-	status_changed.emit("Updating %s…" % str(PRODUCT_LABELS.get(product, product)))
+	status_changed.emit(Locale.say("Updating {0}…", [str(PRODUCT_LABELS.get(product, product))]))
 	var ok := false
 	match product:
 		"launcher":
@@ -416,7 +418,7 @@ func _update_with_setup(item: Dictionary) -> void:
 		# Checked right before the start, because the file may have waited for a game to end.
 		problem = CliTools.check_file(file, sha, size)
 	if problem == "":
-		problem = NOT_UPDATED % launcher_version()
+		problem = Locale.say("The launcher was not updated. This is still version {0}. To try again, open your profile and choose Check for updates.", [launcher_version()])
 		var note := FileAccess.open(SETUP_NOTE, FileAccess.WRITE)
 		if note != null:
 			note.store_string(JSON.stringify({"version": str(item.get("latest_version", ""))}))
@@ -658,8 +660,9 @@ func friendly_update_error(raw: String) -> String:
 	match update_error_kind(text):
 		"tool_missing":
 			var where := text.trim_prefix(CLI_MISSING)
-			var folder := " in %s" % where if where != "" else ""
-			return "The update tool (blazium-cli) was not found%s. Open Command line tools in your profile and choose Repair." % folder
+			if where == "":
+				return "The update tool (blazium-cli) was not found. Open Command line tools in your profile and choose Repair."
+			return Locale.say("The update tool (blazium-cli) was not found in {0}. Open Command line tools in your profile and choose Repair.", [where])
 		"unknown":
 			return "No update information is available yet. Try again in a few minutes."
 		"empty":
@@ -787,15 +790,15 @@ func cli_lines(status: Dictionary) -> PackedStringArray:
 		return lines
 	match str(status.get("state", "")):
 		"ready":
-			lines.append("blazium-cli %s is installed at %s" % [status.get("version", ""), status.get("path", "")])
+			lines.append(Locale.say("blazium-cli {0} is installed at {1}", [status.get("version", ""), status.get("path", "")]))
 		"broken":
-			lines.append("blazium-cli was found at %s but did not answer. Choose Repair." % status.get("path", ""))
+			lines.append(Locale.say("blazium-cli was found at {0} but did not answer. Choose Repair.", [status.get("path", "")]))
 		"user_copy_only":
-			lines.append("blazium-cli %s is installed for you at %s" % [status.get("user_version", ""), status.get("user_path", "")])
+			lines.append(Locale.say("blazium-cli {0} is installed for you at {1}", [status.get("user_version", ""), status.get("user_path", "")]))
 		_:
 			lines.append("blazium-cli is not installed. Choose Install.")
 	if str(status.get("user_path", "")) != "" and str(status.get("state", "")) != "user_copy_only":
-		lines.append("Your own copy: %s (%s)" % [status.get("user_path", ""), status.get("user_version", "")])
+		lines.append(Locale.say("Your own copy: {0} ({1})", [status.get("user_path", ""), status.get("user_version", "")]))
 	if bool(status.get("on_path", false)):
 		lines.append("A terminal finds it by name.")
 	else:

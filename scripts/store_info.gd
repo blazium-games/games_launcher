@@ -6,6 +6,33 @@ const MAX_GALLERY := 12
 const OS_NAMES := {"windows": "Windows", "linux": "Linux", "macos": "macOS", "web": "In your browser", "android": "Android", "ios": "iOS"}
 
 
+## Static helpers cannot name an autoload. The store page preloads this script before autoloads exist.
+static func _say(template: String, args: Array = [], gloss: Array = []) -> String:
+	if not Engine.has_singleton("Locale"):
+		return _fill(template, args)
+	return str(Engine.get_singleton("Locale").call("say", template, args, gloss))
+
+
+static func _note_csv(parts: Array, gloss_tokens: Array = []) -> String:
+	if not Engine.has_singleton("Locale"):
+		return _join(parts, ", ")
+	return str(Engine.get_singleton("Locale").call("note_csv", parts, gloss_tokens))
+
+
+static func _fill(template: String, args: Array) -> String:
+	var values := {}
+	for i in args.size():
+		values[str(i)] = str(args[i])
+	return template.format(values)
+
+
+static func _join(parts: Array, separator: String) -> String:
+	var packed := PackedStringArray()
+	for part in parts:
+		packed.append(str(part))
+	return separator.join(packed)
+
+
 static func find(node: Variant, keys: Array) -> Variant:
 	if node is Dictionary:
 		for key in keys:
@@ -78,17 +105,35 @@ static func platforms(doc: Dictionary) -> Array:
 
 
 static func players_text(doc: Dictionary) -> String:
+	var counts := _player_counts(doc)
+	if counts.is_empty():
+		return ""
+	return _players_sentence(int(counts[0]), int(counts[1]), false)
+
+
+static func _player_counts(doc: Dictionary) -> Array:
 	var low := int(_number(find(doc, ["players_min"])))
 	var high := int(_number(find(doc, ["players_max"])))
 	if high <= 0 and low <= 0:
-		return ""
+		return []
 	if high <= 0:
 		high = low
 	if low <= 0:
 		low = 1
+	return [low, high]
+
+
+## One sentence, including ", online", so the translation is not wrapped around English.
+static func _players_sentence(low: int, high: int, online: bool) -> String:
 	if low == high:
-		return "%d player%s" % [low, "" if low == 1 else "s"]
-	return "%d to %d players" % [low, high]
+		if low == 1:
+			return "1 player, online" if online else "1 player"
+		if online:
+			return _say("{0} players, online", [low])
+		return _say("{0} players", [low])
+	if online:
+		return _say("{0} to {1} players, online", [low, high])
+	return _say("{0} to {1} players", [low, high])
 
 
 static func session_text(doc: Dictionary) -> String:
@@ -106,7 +151,9 @@ static func rating_text(doc: Dictionary) -> String:
 		return "No reviews yet"
 	var enjoyed := int(_number((reviews as Dictionary).get("enjoyed", 0)))
 	var percent := int(round(100.0 * float(enjoyed) / float(count)))
-	return "%d%% enjoyed it (%d review%s)" % [percent, count, "" if count == 1 else "s"]
+	if count == 1:
+		return _say("{0}% enjoyed it ({1} review)", [percent, count])
+	return _say("{0}% enjoyed it ({1} reviews)", [percent, count])
 
 
 static func _list(doc: Dictionary, key: String) -> Array:
@@ -131,11 +178,11 @@ static func facts(doc: Dictionary) -> Array:
 	var rows: Array = []
 	var plats := platforms(doc)
 	if not plats.is_empty():
-		rows.append(["Plays on", ", ".join(plats)])
-	var players := players_text(doc)
+		rows.append(["Plays on", _note_csv(plats, ["Windows", "Linux", "macOS", "In your browser", "Android", "iOS"])])
+	var counts := _player_counts(doc)
 	var net := _text(doc, ["net"])
-	if players != "":
-		rows.append(["Players", players + (", online" if net == "online" else "")])
+	if not counts.is_empty():
+		rows.append(["Players", _players_sentence(int(counts[0]), int(counts[1]), net == "online")])
 	var session := session_text(doc)
 	if session != "":
 		rows.append(["A session lasts", session])
@@ -155,7 +202,7 @@ static func facts(doc: Dictionary) -> Array:
 	if bool(find(doc, ["adult"]) == true):
 		warnings.append("adults only")
 	if not warnings.is_empty():
-		rows.append(["Content notes", ", ".join(warnings)])
+		rows.append(["Content notes", _note_csv(warnings, ["adults only"])])
 	return rows
 
 
@@ -209,10 +256,10 @@ static func play_time_text(seconds: int) -> String:
 		return ""
 	var minutes := seconds / 60
 	if minutes < 60:
-		return "Played %d min" % minutes
+		return _say("Played {0} min", [minutes])
 	var hours := minutes / 60
 	var rest := minutes % 60
-	return "Played %d h" % hours if rest == 0 else "Played %d h %d min" % [hours, rest]
+	return _say("Played {0} h", [hours]) if rest == 0 else _say("Played {0} h {1} min", [hours, rest])
 
 
 ## "45.8 MB" for a download. Whole bytes and KB stay whole, bigger sizes get one decimal.

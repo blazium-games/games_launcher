@@ -202,6 +202,7 @@ func _chrome() -> Control:
 	_account_button.custom_minimum_size = Vector2(40, 40)
 	_account_button.pressed.connect(func () -> void: _accounts.open())
 	bar.add_child(_account_button)
+	bar.add_child(_language_picker())
 	_paint_account()
 	# With chat turned off there is no Chat button and no connection state to show.
 	_chat_state.visible = not LabPolicy.chat_disabled()
@@ -222,12 +223,12 @@ func _chrome() -> Control:
 
 ## The picture at the top right opens the account switcher. An older host has none.
 func _paint_account() -> void:
-	_account_button.visible = Session.accounts_supported()
+	_account_button.visible = Session.is_authenticated() and Session.accounts_supported()
 	for child in _account_button.get_children():
 		_account_button.remove_child(child)
 		child.queue_free()
 	var name := Session.text_of(Session.profile.get("username", ""))
-	_account_button.tooltip_text = "Switch accounts" if name == "" else "%s: switch accounts" % name
+	_account_button.tooltip_text = "Switch accounts" if name == "" else Locale.say("{0}: switch accounts", [name])
 	var picture := Accounts.avatar(name, Session.text_of(Session.profile.get("avatar_url", "")))
 	picture.position = Vector2(4, 4)
 	_account_button.add_child(picture)
@@ -236,8 +237,8 @@ func _paint_account() -> void:
 func _on_unread(total: int) -> void:
 	if _chat_button == null:
 		return
-	_chat_button.text = "Chat (%d)" % total if total > 0 else "Chat"
-	_chat_button.tooltip_text = "%d unread" % total if total > 0 else "Open chat"
+	_chat_button.text = Locale.say("Chat ({0})", [total]) if total > 0 else "Chat"
+	_chat_button.tooltip_text = Locale.say("{0} unread", [total]) if total > 0 else "Open chat"
 
 
 func _fit_body() -> void:
@@ -320,13 +321,14 @@ func _content_width() -> float:
 func _updates_text(count: int) -> String:
 	if count == 1:
 		return "1 game update available"
-	return "%d game updates available" % count
+	return Locale.say("{0} game updates available", [count])
 
 
-func _set_title(text: String) -> void:
+func _set_title(text: String, data := false) -> void:
 	if _title == null:
 		return
 	_title.text = text
+	_title.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED if data else Node.AUTO_TRANSLATE_MODE_INHERIT
 	_title.visible = text.strip_edges() != ""
 
 
@@ -355,7 +357,7 @@ func _account_step_notice() -> Control:
 	row.add_theme_constant_override("h_separation", 8)
 	row.add_child(_press("Open blazium.games", "PrimaryButton", func() -> void:
 		if not External.open(Session.ACCOUNT_STEP_URL):
-			_note("Open %s in your browser." % Session.ACCOUNT_STEP_URL)
+			_note(Locale.say("Open {0} in your browser.", [Session.ACCOUNT_STEP_URL]))
 	))
 	row.add_child(_press("Check again", "", func() -> void:
 		if not Session.check_account_step():
@@ -529,7 +531,7 @@ func _login() -> void:
 	mark.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	mark.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	box.add_child(mark)
-	var brand := Brand.label("Blazium Games", "Wordmark")
+	var brand := Brand.literal("Blazium Games", "Wordmark")
 	brand.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	brand.autowrap_mode = TextServer.AUTOWRAP_OFF
 	brand.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -589,7 +591,7 @@ func _login() -> void:
 		box.add_child(links)
 	var short_code := str(view["code"])
 	if short_code != "":
-		var big := Brand.label(short_code, "PageTitle")
+		var big := Brand.literal(short_code, "PageTitle")
 		big.name = "SignInCode"
 		big.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		big.autowrap_mode = TextServer.AUTOWRAP_OFF
@@ -627,6 +629,11 @@ func _login() -> void:
 		sign_row.add_child(stop)
 	if sign_row.get_child_count() > 0:
 		box.add_child(sign_row)
+	# The top bar is hidden until sign-in. The same picker stays on the card so a language can be chosen first.
+	if not Session.is_authenticated():
+		var languages := _language_picker()
+		languages.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		box.add_child(languages)
 	center.add_child(card)
 	stage.add_child(center)
 	_body.add_child(stage)
@@ -675,7 +682,7 @@ func _shared_hint(managed: bool, enabled: bool) -> String:
 	if not enabled:
 		return "Select to sign out when the launcher closes." if Session.accounts().is_empty() else "Select to sign out all accounts here now, and again when the launcher closes."
 	var reason := "Set by your administrator." if managed else "Stays on until you uncheck it."
-	return "%s Closing the launcher signs you out here. Sign out of your browser separately." % reason
+	return Locale.say("{0} Closing the launcher signs you out here. Sign out of your browser separately.", [reason], [0])
 
 
 func _note_on_card(box: VBoxContainer, text: String) -> void:
@@ -855,12 +862,18 @@ func _wallet() -> void:
 
 func _profile() -> void:
 	var name := str(Session.profile.get("username", ""))
-	_set_title(name if name != "" else "Profile")
+	if name != "":
+		_set_title(name, true)
+	else:
+		_set_title("Profile")
 	var card := Brand.panel()
 	var rows := VBoxContainer.new()
 	rows.add_theme_constant_override("separation", 6)
 	for row in Session.profile_rows():
-		rows.add_child(_line("%s: %s" % [row[0], row[1]]))
+		var gloss: Array = [0]
+		if str(row[1]) == "Not set":
+			gloss.append(1)
+		rows.add_child(_line(Locale.say("{0}: {1}", [row[0], row[1]], gloss)))
 	if rows.get_child_count() > 0:
 		card.add_child(rows)
 		_body.add_child(card)
@@ -922,10 +935,10 @@ func _cli_panel() -> Control:
 	var managed := LabPolicy.updates_disabled()
 	var install := _press("Install or repair", "Button", func () -> void:
 		var target := LauncherUpdates.cli_target()
-		Confirm.ask("cli_install", "Install blazium-cli?", "Put blazium-cli in %s, checked against its SHA-256. No administrator is needed." % target, func () -> void:
+		Confirm.ask("cli_install", "Install blazium-cli?", Locale.say("Put blazium-cli in {0}, checked against its SHA-256. No administrator is needed.", [target]), func () -> void:
 			note.text = "Installing blazium-cli…"
 			var result: Dictionary = await LauncherUpdates.install_cli()
-			note.text = "blazium-cli %s installed." % str(result.get("version", "")) if bool(result.get("ok", false)) else str(result.get("error", "Install failed"))
+			note.text = Locale.say("blazium-cli {0} installed.", [str(result.get("version", ""))]) if bool(result.get("ok", false)) else str(result.get("error", "Install failed"))
 			refresh.call()
 		)
 	)
@@ -943,7 +956,7 @@ func _cli_panel() -> Control:
 	buttons.add_child(update)
 	var path_button := _press("Add to PATH", "Button", func () -> void:
 		var target := LauncherUpdates.cli_target()
-		Confirm.ask("cli_path", "Add blazium-cli to your PATH?", "Add %s to your own PATH so a terminal finds blazium-cli by name. Other users are not changed." % target.get_base_dir(), func () -> void:
+		Confirm.ask("cli_path", "Add blazium-cli to your PATH?", Locale.say("Add {0} to your own PATH so a terminal finds blazium-cli by name. Other users are not changed.", [target.get_base_dir()]), func () -> void:
 			var result := LauncherUpdates.add_cli_to_path()
 			note.text = str(result.get("message", "")) if bool(result.get("ok", false)) else str(result.get("error", "Could not change your PATH."))
 			refresh.call()
@@ -985,13 +998,13 @@ func _listing(uid: String, launch_if_owned: bool) -> void:
 	var details := VBoxContainer.new()
 	details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	details.add_theme_constant_override("separation", 14)
-	var headline := Brand.label(name, "PageTitle")
+	var headline := Brand.literal(name, "PageTitle")
 	headline.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	details.add_child(headline)
 	if dev != "":
-		details.add_child(Brand.label(dev, "Muted"))
+		details.add_child(Brand.literal(dev, "Muted"))
 	if summary != "":
-		details.add_child(_line(summary))
+		details.add_child(_line(summary, true))
 	var buy := _purchase_card(uid, name, body, snap, launch_if_owned)
 	if wide:
 		var row := HBoxContainer.new()
@@ -1101,7 +1114,7 @@ func _view_shot(shots: Array, start: int) -> void:
 	var state := {"index": clampi(start, 0, shots.size() - 1)}
 	var reload := func () -> void:
 		var i := int(state["index"])
-		win.title = "Screenshot %d of %d" % [i + 1, shots.size()]
+		win.title = Locale.say("Screenshot {0} of {1}", [i + 1, shots.size()])
 		view.texture = null
 		note.text = "Loading..."
 		Images.fetch(str(shots[i]), func (texture: Texture2D) -> void:
@@ -1149,6 +1162,8 @@ func _fill_facts(slot: VBoxContainer, doc: Dictionary) -> void:
 			key.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 			grid.add_child(key)
 			var value := Brand.label(str(row[1]), "Body")
+			if str(row[0]) in ["Genre", "Stage", "Made with AI help"]:
+				value.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 			value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			grid.add_child(value)
@@ -1160,7 +1175,7 @@ func _fill_facts(slot: VBoxContainer, doc: Dictionary) -> void:
 		flow.add_theme_constant_override("h_separation", 6)
 		flow.add_theme_constant_override("v_separation", 6)
 		for tag in tags:
-			flow.add_child(Brand.status_pill(str(tag), "muted"))
+			flow.add_child(Brand.status_pill(str(tag), "muted", true))
 		slot.add_child(flow)
 	# Similar games lead into the store, so they are left out when the store is hidden.
 	var similar: Array = []
@@ -1174,7 +1189,7 @@ func _fill_facts(slot: VBoxContainer, doc: Dictionary) -> void:
 			var other := str(item["uid"])
 			flow.add_child(_press(str(item["name"]), "Button", func () -> void:
 				Shell.show_listing(other, false)
-			))
+			, true))
 		slot.add_child(flow)
 
 
@@ -1194,7 +1209,7 @@ func _fill_links(slot: VBoxContainer, details_doc: Dictionary, press_doc: Dictio
 		var url := str(link["url"])
 		row.add_child(_press(label, "QuietButton", func () -> void:
 			_open_link(label, url)
-		))
+		, label != "Website"))
 	if row.get_child_count() > 0:
 		slot.add_child(row)
 
@@ -1204,21 +1219,22 @@ func _open_link(label: String, url: String) -> void:
 	if not External.plain_https(url):
 		_note("That link is not safe to open from here.")
 		return
-	Confirm.ask("link", "Open %s?" % label, "This opens %s in your browser." % External.host_of(url), func () -> void:
+	var gloss: Array = [0] if label == "Website" else []
+	Confirm.ask("link", Locale.say("Open {0}?", [label], gloss), Locale.say("This opens {0} in your browser.", [External.host_of(url)]), func () -> void:
 		if not External.open_confirmed(url):
-			_note("No browser opened. Copy this link: %s" % url)
+			_note(Locale.say("No browser opened. Copy this link: {0}", [url]))
 	)
 
 
 func _user(username: String) -> void:
 	var body := Session.public_user(username)
-	_set_title(username)
+	_set_title(username, true)
 	var card := Brand.panel()
 	var rows := VBoxContainer.new()
 	rows.add_theme_constant_override("separation", 6)
 	for key in body.keys():
 		if key != "jwt":
-			rows.add_child(_line("%s: %s" % [key, body[key]]))
+			rows.add_child(_line("%s: %s" % [key, body[key]], true))
 	if rows.get_child_count() > 0:
 		card.add_child(rows)
 		_body.add_child(card)
@@ -1278,11 +1294,11 @@ func _locked_page(uid: String, title: String) -> void:
 
 func _open_store_page(url: String) -> void:
 	if not External.open(url):
-		_note("No browser opened. Copy this link: %s" % url)
+		_note(Locale.say("No browser opened. Copy this link: {0}", [url]))
 
 
 func _install(uid: String, channel: String) -> void:
-	_set_title("Installing %s" % Session.display_name(Session.game_title(uid), uid))
+	_set_title(Locale.say("Installing {0}", [Session.display_name(Session.game_title(uid), uid)]))
 	_install_uid = uid
 	var access := Session.play_options(uid)
 	if access.join:
@@ -1301,7 +1317,7 @@ func _install(uid: String, channel: String) -> void:
 		)
 		return
 	if Session.ui_preview_active():
-		_note("Downloading %s / %s" % [_bytes(4 * 1024 * 1024), _bytes(80 * 1024 * 1024)])
+		_note(Locale.say("Downloading {0} / {1}", [_bytes(4 * 1024 * 1024), _bytes(80 * 1024 * 1024)]))
 		return
 	var listing := Session.files(uid)
 	var issue := Installs.listing_failure_text(listing)
@@ -1318,7 +1334,7 @@ func _install(uid: String, channel: String) -> void:
 			)
 		return
 	var name := Session.display_name(Session.game_title(uid), uid)
-	_note("Starting the download of %s" % name)
+	_note(Locale.say("Starting the download of {0}", [name]))
 	# A marker that goes away when the person leaves this page, so a late result never lands on another one.
 	var marker := Control.new()
 	marker.name = "InstallPage"
@@ -1337,7 +1353,7 @@ func _install(uid: String, channel: String) -> void:
 	if result.has("error"):
 		_install_failure(result, uid, channel)
 	else:
-		_note("%s is installed." % name)
+		_note(Locale.say("{0} is installed.", [name]))
 		if not Installs.is_mod(uid):
 			_action("Play", func () -> void:
 				_launch(uid)
@@ -1382,7 +1398,7 @@ func _install_prompt(uid: String, channel: String) -> void:
 			if access.join:
 				_join_offer(access.overview)
 			else:
-				_body.add_child(_line("%s is installed, but it is not in your library any more." % title))
+				_body.add_child(_line(Locale.say("{0} is installed, but it is not in your library any more.", [title])))
 			_action("Uninstall", func () -> void:
 				_confirm_uninstall(uid, title)
 			)
@@ -1403,11 +1419,11 @@ func _install_prompt(uid: String, channel: String) -> void:
 		"update":
 			var next := str(offer.get("channel", ""))
 			if offer.has("from"):
-				_set_title("Switch %s to %s?" % [title, next])
-				_body.add_child(_line("%s is installed on the %s channel. This downloads the %s channel instead." % [title, str(offer["from"]), next]))
+				_set_title(Locale.say("Switch {0} to {1}?", [title, next], [1]))
+				_body.add_child(_line(Locale.say("{0} is installed on the {1} channel. This downloads the {2} channel instead.", [title, str(offer["from"]), next], [1, 2])))
 			else:
-				_set_title("Update %s?" % title)
-				_body.add_child(_line("A newer version of %s is on the %s channel." % [title, next]))
+				_set_title(Locale.say("Update {0}?", [title]))
+				_body.add_child(_line(Locale.say("A newer version of {0} is on the {1} channel.", [title, next], [1])))
 			_action(Installs.offer_label(offer), func () -> void:
 				Shell.install_game(uid, next)
 			)
@@ -1418,7 +1434,7 @@ func _install_prompt(uid: String, channel: String) -> void:
 			return
 		"installed":
 			_set_title(title)
-			_body.add_child(_line("%s is already installed." % title))
+			_body.add_child(_line(Locale.say("{0} is already installed.", [title])))
 			if actions.play and not Installs.is_mod(uid):
 				_action("Play", func () -> void:
 					_launch(uid)
@@ -1438,9 +1454,9 @@ func _install_prompt(uid: String, channel: String) -> void:
 			)
 			return
 		"switch":
-			_set_title("Switch %s to %s?" % [title, wanted])
-			_body.add_child(_line("%s is installed on the %s channel. This downloads the %s channel instead." % [title, str(record.get("channel", "")), wanted]))
-			_action("Switch to %s" % wanted, func () -> void:
+			_set_title(Locale.say("Switch {0} to {1}?", [title, wanted], [1]))
+			_body.add_child(_line(Locale.say("{0} is installed on the {1} channel. This downloads the {2} channel instead.", [title, str(record.get("channel", "")), wanted], [1, 2])))
+			_action(Locale.say("Switch to {0}", [wanted], [0]), func () -> void:
 				Shell.install_game(uid, channel)
 			)
 			if actions.play and not Installs.is_mod(uid):
@@ -1462,17 +1478,17 @@ func _install_prompt(uid: String, channel: String) -> void:
 	var chosen := str(Installs.pick_download(listing, channel, Installs.os_name())["channel"])
 	if chosen == "":
 		chosen = wanted
-	_set_title("Install %s (%s)?" % [title, chosen] if chosen != "" else "Install %s?" % title)
-	_body.add_child(_line("This downloads %s on the %s channel." % [title, chosen] if chosen != "" else "This downloads %s." % title))
+	_set_title(Locale.say("Install {0} ({1})?", [title, chosen], [1]) if chosen != "" else Locale.say("Install {0}?", [title]))
+	_body.add_child(_line(Locale.say("This downloads {0} on the {1} channel.", [title, chosen], [1]) if chosen != "" else Locale.say("This downloads {0}.", [title])))
 	var mod := Installs.mod_plan(listing)
 	if bool(mod.get("mod", false)):
 		var parent_uid := str(mod.get("parent_uid", ""))
 		var parent_title := Session.display_name(Session.game_title(parent_uid), parent_uid)
-		_body.add_child(_line("This is a mod for %s (%s)." % [parent_title, parent_uid]))
+		_body.add_child(_line(Locale.say("This is a mod for {0} ({1}).", [parent_title, parent_uid])))
 		if mod.has("error"):
 			_body.add_child(_line(str(mod["error"])))
 			return
-		_body.add_child(_line("It adds files to %s" % str(mod.get("target", ""))))
+		_body.add_child(_line(Locale.say("It adds files to {0}", [str(mod.get("target", ""))])))
 		_body.add_child(_line(MOD_RISK))
 	_action("Install", func () -> void:
 		Shell.install_game(uid, channel)
@@ -1486,9 +1502,9 @@ func _on_install_progress(game_uid: String, received: int, total: int) -> void:
 	if total > 0:
 		if bar != null:
 			bar.value = 100.0 * float(received) / float(total)
-		_note("Downloading %s of %s (%d%%)" % [_bytes(received), _bytes(total), int(100.0 * float(received) / float(total))])
+		_note(Locale.say("Downloading {0} of {1} ({2}%)", [_bytes(received), _bytes(total), int(100.0 * float(received) / float(total))]))
 	else:
-		_note("Downloading %s" % _bytes(received))
+		_note(Locale.say("Downloading {0}", [_bytes(received)]))
 
 
 func _checkout(uid: String) -> void:
@@ -1574,7 +1590,7 @@ func _play(uid: String) -> void:
 	if state == "running":
 		_action("Stop", func () -> void:
 			var stopped := Installs.stop(uid)
-			_note("%s is stopped." % name if bool(stopped.get("ok", false)) else str(stopped.get("error", "Could not stop it.")))
+			_note(Locale.say("{0} is stopped.", [name]) if bool(stopped.get("ok", false)) else str(stopped.get("error", "Could not stop it.")))
 		)
 	if not offer.is_empty():
 		_action(Installs.offer_label(offer), func () -> void:
@@ -1618,7 +1634,7 @@ func _mods(uid: String) -> void:
 			var result := Installs.set_mod_on(uid, mod_uid, on)
 			row.set_pressed_no_signal(Installs.mod_on(mod_uid))
 			if bool(result.get("ok", false)):
-				_note("%s is %s. This counts from the next start of the game." % [row.text, "on" if on else "off"])
+				_note(Locale.say("{0} is {1}. This counts from the next start of the game.", [row.text, "on" if on else "off"], [1]))
 			else:
 				_note(_err(result))
 		)
@@ -1629,7 +1645,7 @@ func _mods(uid: String) -> void:
 
 func _review(uid: String) -> void:
 	var name := Session.display_name(Session.game_title(uid), uid)
-	_set_title("Review %s" % name)
+	_set_title(Locale.say("Review {0}", [name]))
 	var enjoyed := CheckBox.new()
 	enjoyed.text = "I enjoyed it"
 	var friends := CheckBox.new()
@@ -1661,7 +1677,7 @@ func _review(uid: String) -> void:
 
 func _bug(uid: String) -> void:
 	var name := Session.display_name(Session.game_title(uid), uid)
-	_set_title("Report a bug in %s" % name)
+	_set_title(Locale.say("Report a bug in {0}", [name]))
 	var text := TextEdit.new()
 	text.placeholder_text = "What happened? What did you expect?"
 	text.custom_minimum_size = Vector2(0, 120)
@@ -1712,7 +1728,7 @@ func _tick_top_up() -> void:
 	_polls += 1
 	var body := Session.top_up(_poll_uid)
 	var state := str(body.get("status", ""))
-	_note("Payment %s" % state)
+	_note(Locale.say("Payment {0}", [state]))
 	if state == "paid" and not _after_pay.is_empty() and not bool(_after_pay.get("bought", false)):
 		var game := str(_after_pay.get("game", ""))
 		if str(_after_pay.get("idem", "")).is_empty():
@@ -1798,17 +1814,17 @@ func _quote_actions(uid: String, kind: String, amount: int, title: String, detai
 	var total := int(quoted.get("total_cents", price))
 	var key := Session.purchase_key(uid, kind, total)
 	var scope := Session.purchase_scope(uid, kind, total)
-	var summary: Node = _line("Total %s" % _money(total))
+	var summary: Node = _line(Locale.say("Total {0}", [_money(total)]))
 	if itemized:
 		var game_name := Session.display_name(Session.game_title(uid), uid)
-		summary = _line_item(game_name, "Total %s" % _money(total))
+		summary = _line_item(game_name, Locale.say("Total {0}", [_money(total)]))
 	_place_before_actions(summary)
 	var edition := Session.edition_text(quoted)
 	if edition != "":
 		_place_before_actions(_line(edition))
-		detail = "%s. %s" % [edition, detail]
+		detail = Locale.say("{0}. {1}", [edition, detail])
 	_action("Pay with balance", func () -> void:
-		var named := "%s. %s" % [Session.display_name(Session.game_title(uid), uid), detail]
+		var named := Locale.say("{0}. {1}", [Session.display_name(Session.game_title(uid), uid), detail])
 		Confirm.ask(kind, named, Session.purchase_confirm_text(total, named), func () -> void:
 			if not Session.begin_purchase(scope):
 				_note("Payment already in progress")
@@ -1837,7 +1853,7 @@ func _quote_actions(uid: String, kind: String, amount: int, title: String, detai
 		if cents == 0:
 			_note("Wallet balance already covers this total")
 			return
-		var card_detail := "%s %s" % [Session.purchase_confirm_text(total, "This opens the live Checkout page."), Session.card_checkout_text(cents)]
+		var card_detail := Locale.glue([Session.purchase_confirm_text(total, "This opens the live Checkout page."), " ", Session.card_checkout_text(cents)])
 		Confirm.ask("top_up", title, card_detail, func () -> void:
 			var problem := Session.payment_error(Session.overview(uid))
 			if not problem.is_empty():
@@ -1866,7 +1882,7 @@ func _editions(body: Dictionary, parent: Node = null) -> void:
 	box.add_child(_heading("Editions"))
 	for sku in skus:
 		if sku is Dictionary:
-			box.add_child(_line("%s - %s" % [str(sku.get("name", "")), _money(int(sku.get("price_cents", 0)))]))
+			box.add_child(_line(Locale.say("{0} - {1}", [str(sku.get("name", "")), _money(int(sku.get("price_cents", 0)))])))
 	var url := Session.store_url(body)
 	if (skus as Array).size() > 1 and url != "":
 		# The checkout here has no choice of edition.
@@ -1964,7 +1980,7 @@ func _line_item(name: String, amount: String) -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_theme_constant_override("separation", 16)
-	var title := Brand.label(name, "Section")
+	var title := Brand.literal(name, "Section")
 	title.add_theme_font_size_override("font_size", 15)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.autowrap_mode = TextServer.AUTOWRAP_OFF
@@ -2033,13 +2049,13 @@ func _hero(row: Dictionary) -> void:
 	var kicker := Brand.label("Featured", "Muted")
 	kicker.add_theme_font_size_override("font_size", 12)
 	copy.add_child(kicker)
-	var title := Brand.label(name, "PageTitle")
+	var title := Brand.literal(name, "PageTitle")
 	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	title.add_theme_font_size_override("font_size", 32)
 	copy.add_child(title)
 	var dev := str(row.get("username", ""))
 	if dev != "":
-		copy.add_child(Brand.label(dev, "Muted"))
+		copy.add_child(Brand.literal(dev, "Muted"))
 	pad.add_child(copy)
 	box.add_child(pad)
 	card.add_child(box)
@@ -2091,19 +2107,19 @@ func _store_card(row: Dictionary, compact := false) -> Control:
 	pad.add_theme_constant_override("margin_bottom", 12)
 	var copy := VBoxContainer.new()
 	copy.add_theme_constant_override("separation", 4)
-	var title := Brand.label(name, "Section")
+	var title := Brand.literal(name, "Section")
 	title.add_theme_font_size_override("font_size", 16)
 	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	copy.add_child(title)
 	var dev := str(row.get("username", ""))
 	if dev != "":
-		copy.add_child(Brand.label(dev, "Muted"))
+		copy.add_child(Brand.literal(dev, "Muted"))
 	if compact:
 		pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		pad.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		var tagline := str(row.tagline).strip_edges() if row.get("tagline") is String else ""
 		if not tagline.is_empty():
-			var detail := Brand.label(tagline, "Muted")
+			var detail := Brand.literal(tagline, "Muted")
 			detail.max_lines_visible = 2
 			detail.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 			copy.add_child(detail)
@@ -2195,13 +2211,13 @@ func _team_builds(box: VBoxContainer, uid: String, listing: Dictionary, state: S
 	var rows: Variant = listing.get("files", [])
 	box.add_child(Brand.label("Build channels", "Section"))
 	if Session.can_follow_channel():
-		box.add_child(_line("Following %s for this game. Changing the channel applies to your account and leaves installed files alone." % followed.capitalize()))
+		box.add_child(_line(Locale.say("Following {0} for this game. Changing the channel applies to your account and leaves installed files alone.", [followed.capitalize()], [0])))
 		var choices := HFlowContainer.new()
 		box.add_child(choices)
 		for channel: String in Session.FOLLOW_CHANNELS:
 			if channel == followed:
 				continue
-			choices.add_child(_press("Follow " + channel.capitalize(), "Button", func () -> void:
+			choices.add_child(_press(Locale.say("Follow {0}", [channel.capitalize()], [0]), "Button", func () -> void:
 				var problem := Session.follow_team_channel(uid, channel)
 				Shell.show_play_card(uid)
 				if problem != "":
@@ -2215,7 +2231,7 @@ func _team_builds(box: VBoxContainer, uid: String, listing: Dictionary, state: S
 	for channel: String in Installs.CHANNELS:
 		if Installs.pick_from_rows(rows, channel, Installs.os_name()) == "":
 			continue
-		var label := "Install " + channel.capitalize()
+		var label := Locale.say("Install {0}", [channel.capitalize()], [0])
 		builds.add_child(_press(label, "PrimaryButton" if channel == followed else "Button", func () -> void:
 			Shell.confirm_install(uid, channel)
 		))
@@ -2249,7 +2265,7 @@ func _owned_row(row: Dictionary) -> void:
 	var box := VBoxContainer.new()
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_theme_constant_override("separation", 8)
-	var title := Brand.label(name, "Section")
+	var title := Brand.literal(name, "Section")
 	title.add_theme_font_size_override("font_size", 16)
 	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(title)
@@ -2325,7 +2341,7 @@ func _owned_row(row: Dictionary) -> void:
 
 func _library_state(uid: String, offer: Dictionary) -> String:
 	if not offer.is_empty():
-		return "%s available" % str(offer["channel"]).capitalize() if offer.has("from") else "Update available"
+		return Locale.say("{0} available", [str(offer["channel"]).capitalize()], [0]) if offer.has("from") else "Update available"
 	match Installs.status(uid):
 		"installed":
 			return "Installed"
@@ -2367,7 +2383,7 @@ func _confirm_uninstall(uid: String, name: String) -> void:
 		_note("Wait for the install to finish")
 		return
 	var running := Installs.is_running(uid)
-	Confirm.ask("uninstall", "Uninstall %s?" % name, Installs.uninstall_prompt(name, running, not Installs.mods_of(uid).is_empty()), func () -> void:
+	Confirm.ask("uninstall", Locale.say("Uninstall {0}?", [name]), Installs.uninstall_prompt(name, running, not Installs.mods_of(uid).is_empty()), func () -> void:
 		var result := Installs.uninstall(uid, true)
 		if not bool(result.get("ok", false)):
 			_note(_err(result))
@@ -2397,7 +2413,7 @@ func _revoked_row(uid: String) -> void:
 	var box := VBoxContainer.new()
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_theme_constant_override("separation", 8)
-	box.add_child(Brand.label(name, "Section"))
+	box.add_child(Brand.literal(name, "Section"))
 	box.add_child(Brand.status_pill("No longer in your library", "muted"))
 	box.add_child(_press("Uninstall", "QuietButton", func () -> void:
 		_confirm_uninstall(uid, name)
@@ -2421,8 +2437,8 @@ func _kind(text: String) -> String:
 			return "Button"
 
 
-func _press(text: String, variation: String, action: Callable) -> Button:
-	var button := Brand.button(text, variation)
+func _press(text: String, variation: String, action: Callable, data := false) -> Button:
+	var button := Brand.button(text, variation, data)
 	button.pressed.connect(action)
 	return button
 
@@ -2438,7 +2454,9 @@ func _action(text: String, action: Callable) -> void:
 	_actions.add_child(_press(text, _kind(text), action))
 
 
-func _line(text: String) -> Label:
+func _line(text: String, data := false) -> Label:
+	if data:
+		return Brand.literal(text, "Body")
 	return Brand.label(text, "Body")
 
 
@@ -2452,6 +2470,42 @@ func _clear() -> void:
 		_body.remove_child(child)
 		# A pressed button is still emitting while the page is rebuilt, so it is freed after the signal.
 		child.queue_free()
+
+
+func _language_picker() -> OptionButton:
+	var menu := OptionButton.new()
+	menu.name = "LanguagePicker"
+	menu.custom_minimum_size = Vector2(168, 36)
+	menu.add_theme_font_size_override("font_size", 14)
+	menu.add_item("System")
+	menu.set_item_metadata(0, "system")
+	menu.add_item("English")
+	menu.set_item_metadata(1, "en")
+	var index := 2
+	for code in Locale.menu_codes():
+		menu.add_item(Locale.autonym(code))
+		menu.set_item_metadata(index, code)
+		index += 1
+	menu.item_selected.connect(func (which: int) -> void:
+		Locale.set_choice(str(menu.get_item_metadata(which)))
+	)
+	if not Locale.locale_changed.is_connected(_sync_language_picker):
+		Locale.locale_changed.connect(_sync_language_picker)
+	_select_language(menu)
+	return menu
+
+
+func _sync_language_picker(_code: String) -> void:
+	for node in find_children("LanguagePicker", "OptionButton", true, false):
+		_select_language(node as OptionButton)
+
+
+func _select_language(menu: OptionButton) -> void:
+	var picked := Locale.choice()
+	for i in menu.item_count:
+		if str(menu.get_item_metadata(i)) == picked:
+			menu.select(i)
+			return
 
 
 func _rows(body: Dictionary, keys: Array) -> Array:

@@ -556,7 +556,7 @@ func needs_access(game_uid: String, body: Dictionary) -> bool:
 
 
 func no_access_text(body: Dictionary) -> String:
-	return "You do not have access to this %s. Open its store page to see how to join." % preview_stage(body)
+	return Locale.say("You do not have access to this {0}. Open its store page to see how to join.", [preview_stage(body)], [0])
 
 
 ## Why this account may not install or start a game.
@@ -582,7 +582,7 @@ func seat_label(row: Dictionary) -> String:
 	var stage := str(row.get("status", "")).to_lower()
 	if str(row.get("source", "")) != "preview" or (stage != "alpha" and stage != "beta"):
 		return ""
-	return "%s access" % stage.capitalize()
+	return Locale.say("{0} access", [stage.capitalize()], [0])
 
 
 ## A managed build can be tested while online. It is never proof of a purchase.
@@ -826,7 +826,7 @@ func remove_friend(username: String) -> Dictionary:
 
 func friend_removal_status(result: Dictionary, username: String, was_request: bool) -> String:
 	if ok(result):
-		return "Request to %s taken back" % username if was_request else "%s is no longer your friend" % username
+		return Locale.say("Request to {0} taken back", [username]) if was_request else Locale.say("{0} is no longer your friend", [username])
 	return error_text(result)
 
 
@@ -1070,11 +1070,11 @@ func payment_error(body: Dictionary) -> String:
 ## The launcher cannot choose an edition: the service picks it, so the price says which one it is.
 func edition_text(quoted: Dictionary) -> String:
 	var name := str(quoted.get("sku_name", "")).strip_edges()
-	return "Edition: %s" % name if name != "" else ""
+	return Locale.say("Edition: {0}", [name]) if name != "" else ""
 
 
 func purchase_confirm_text(total_cents: int, detail: String) -> String:
-	return "Total %s. %s" % [format_cents(total_cents), detail]
+	return Locale.say("Total {0}. {1}", [format_cents(total_cents), detail])
 
 
 func _library_body_ok(body: Dictionary) -> bool:
@@ -1250,11 +1250,11 @@ func is_routine_update_status(message: String) -> bool:
 
 func login_heading() -> String:
 	if _adding_name != "":
-		return "Sign in to %s again" % _adding_name
+		return Locale.say("Sign in to {0} again", [_adding_name])
 	if is_authenticated():
 		return "Add another account"
 	if pending_uri.strip_edges() != "":
-		return "Sign in to continue to %s" % pending_uri.strip_edges()
+		return Locale.say("Sign in to continue to {0}", [pending_uri.strip_edges()])
 	return "Sign in with your Blazium account"
 
 
@@ -1282,13 +1282,13 @@ func login_view(state: int, url: String, code: String, verification_url: String,
 		view["code"] = code
 		view["verification_url"] = verification_url
 		if verification_url != "":
-			view["lines"].append("Or go to %s and enter the code %s" % [verification_url, code])
+			view["lines"].append(Locale.say("Or go to {0} and enter the code {1}", [verification_url, code]))
 		else:
-			view["lines"].append("Or enter the code %s on the Blazium sign-in page" % code)
+			view["lines"].append(Locale.say("Or enter the code {0} on the Blazium sign-in page", [code]))
 	if notice.strip_edges() != "":
 		view["lines"].append(notice.strip_edges())
 	if expires_in > 0:
-		view["lines"].append("This link works for about %d minutes." % maxi(1, int(ceil(float(expires_in) / 60.0))))
+		view["lines"].append(Locale.say("This link works for about {0} minutes.", [maxi(1, int(ceil(float(expires_in) / 60.0)))]))
 	view["button"] = "Get a new link"
 	view["cancel"] = true
 	return view
@@ -1446,7 +1446,7 @@ func offline_notice() -> String:
 	if library_is_live() or _library_saved_at <= 0 or account_step != "":
 		return ""
 	var when := Time.get_datetime_string_from_unix_time(_library_saved_at, true)
-	return "Offline, showing library from %s" % when
+	return Locale.say("Offline, showing library from {0}", [when])
 
 
 func game_title(game_uid: String) -> String:
@@ -1533,11 +1533,11 @@ func card_charge_cents(amount_cents: int, bps: int = -1, fixed_cents: int = -1) 
 func card_checkout_text(amount_cents: int) -> String:
 	var fee := card_fee_cents(amount_cents)
 	var charged := amount_cents + fee
-	return "Card charge %s + processing fee %s = %s" % [format_cents(amount_cents), format_cents(fee), format_cents(charged)]
+	return Locale.say("Card charge {0} + processing fee {1} = {2}", [format_cents(amount_cents), format_cents(fee), format_cents(charged)])
 
 
 func top_up_refusal() -> String:
-	return "Card top-ups must be between %s and %s" % [format_cents(_top_up_min), format_cents(_top_up_max)]
+	return Locale.say("Card top-ups must be between {0} and {1}", [format_cents(_top_up_min), format_cents(_top_up_max)])
 
 
 func wallet_summary(body: Dictionary) -> PackedStringArray:
@@ -1549,8 +1549,8 @@ func wallet_summary(body: Dictionary) -> PackedStringArray:
 	if available < 0:
 		available = 0
 	return PackedStringArray([
-		"Available %s" % format_cents(available),
-		"Credit %s" % format_cents(credit),
+		Locale.say("Available {0}", [format_cents(available)]),
+		Locale.say("Credit {0}", [format_cents(credit)]),
 		"Refunds go to your account balance.",
 	])
 

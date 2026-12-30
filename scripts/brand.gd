@@ -27,6 +27,11 @@ const MARK := "res://assets/brand/blazium-mark-purple-transparent.svg"
 const ICON := "res://assets/brand/blazium-app-icon-512.svg"
 const FONT_REGULAR := "res://assets/fonts/Inter-Regular.ttf"
 const FONT_SEMIBOLD := "res://assets/fonts/Inter-SemiBold.ttf"
+const FONT_LATIN := "res://localizations/fonts/NotoSans-latin.ttf"
+const FONT_JA := "res://localizations/fonts/NotoSans-ja.ttf"
+const FONT_ZH_CN := "res://localizations/fonts/NotoSans-zh_CN.ttf"
+const FONT_ZH_TW := "res://localizations/fonts/NotoSans-zh_TW.ttf"
+const FONT_KO := "res://localizations/fonts/NotoSans-ko.ttf"
 
 static var _theme: Theme
 static var _regular: Font
@@ -70,6 +75,7 @@ static func wordmark() -> HBoxContainer:
 	mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var name := Label.new()
 	name.text = "Blazium Games"
+	name.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	name.theme_type_variation = "Wordmark"
 	name.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(mark)
@@ -77,9 +83,11 @@ static func wordmark() -> HBoxContainer:
 	return row
 
 
-static func button(text: String, variation: String = "Button") -> Button:
+static func button(text: String, variation: String = "Button", data := false) -> Button:
 	var control := Button.new()
 	control.text = text
+	if data:
+		control.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	control.theme_type_variation = variation
 	control.focus_mode = Control.FOCUS_ALL
 	control.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
@@ -163,6 +171,7 @@ static func cover(title: String, height: int, square_bottom: bool = false, image
 	letter.add_theme_font_override("font", _semibold if _semibold != null else _regular)
 	letter.add_theme_font_size_override("font_size", mini(64, int(height * 0.42)))
 	letter.add_theme_color_override("font_color", Color(1, 1, 1, 0.92))
+	letter.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	letter.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(letter)
 	root.set_meta("square_bottom", square_bottom)
@@ -225,7 +234,7 @@ static func _shader() -> Shader:
 	return _cover_shader
 
 
-static func status_pill(text: String, tone: String) -> PanelContainer:
+static func status_pill(text: String, tone: String, data := false) -> PanelContainer:
 	var pill := PanelContainer.new()
 	pill.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	var bg := Color(1, 1, 1, 0.06)
@@ -240,6 +249,8 @@ static func status_pill(text: String, tone: String) -> PanelContainer:
 	pill.add_theme_stylebox_override("panel", box)
 	var label := Label.new()
 	label.text = text
+	if data:
+		label.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	label.add_theme_font_size_override("font_size", 12)
 	label.add_theme_color_override("font_color", fg)
 	if _semibold != null:
@@ -275,9 +286,16 @@ static func label(text: String, variation: String = "Body") -> Label:
 	return control
 
 
+## A title, username, tag, or other value that must not be looked up in the catalog.
+static func literal(text: String, variation: String = "Body") -> Label:
+	var control := label(text, variation)
+	control.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
+	return control
+
+
 static func _build() -> Theme:
-	_regular = _font(FONT_REGULAR)
-	_semibold = _font(FONT_SEMIBOLD)
+	_regular = _with_fallbacks(FONT_REGULAR)
+	_semibold = _with_fallbacks(FONT_SEMIBOLD)
 	var built := Theme.new()
 	built.default_font = _regular
 	built.default_font_size = 15
@@ -508,6 +526,18 @@ static func _initial(title: String) -> String:
 	if trimmed.is_empty():
 		return ""
 	return trimmed.substr(0, 1).to_upper()
+
+
+static func _with_fallbacks(path: String) -> FontFile:
+	var font := _font(path)
+	var chain: Array[Font] = []
+	chain.append(_font(FONT_LATIN))
+	chain.append(_font(FONT_JA))
+	chain.append(_font(FONT_ZH_CN))
+	chain.append(_font(FONT_ZH_TW))
+	chain.append(_font(FONT_KO))
+	font.fallbacks = chain
+	return font
 
 
 static func _font(path: String) -> FontFile:

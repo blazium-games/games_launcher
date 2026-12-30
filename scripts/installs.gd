@@ -739,7 +739,7 @@ func plan_update(record: Dictionary, listing: Dictionary, host_os: String) -> Di
 
 ## The button for an offer. A move to another channel is never called a plain update.
 func offer_label(offer: Dictionary) -> String:
-	return "Switch to %s" % str(offer.get("channel", "stable")) if offer.has("from") else "Update"
+	return Locale.say("Switch to {0}", [str(offer.get("channel", "stable"))], [0]) if offer.has("from") else "Update"
 
 
 ## What an install link should show: "install" for a new game, "update" or "installed" for one that is
@@ -1047,7 +1047,7 @@ func _mod_with_files(parent_uid: String, mod_uid: String, target: String, files:
 
 
 func _same_files_text(mod_uid: String) -> String:
-	return "The mod %s has files with the same names. Turn it off or uninstall it first." % mod_title(mod_uid)
+	return Locale.say("The mod {0} has files with the same names. Turn it off or uninstall it first.", [mod_title(mod_uid)])
 
 
 func mod_title(mod_uid: String) -> String:
@@ -1132,15 +1132,15 @@ func archive_name_error(rel: String, host_os: String) -> String:
 		var device := stem in ["CON", "PRN", "AUX", "NUL"] or (port != stem and port.length() == 1 and port.is_valid_int())
 		var odd := Array("?*\"<>|\t".split("")).any(func (character: String) -> bool: return part.contains(character))
 		if device or odd:
-			return "The archive has a name that Windows cannot store: %s. " % rel + FIX_ARCHIVE
+			return Locale.glue([Locale.say("The archive has a name that Windows cannot store: {0}. ", [rel]), FIX_ARCHIVE])
 	return ""
 
 
 func archive_size_error(file_bytes: int, already_planned: int, budget: int) -> String:
 	if file_bytes < 0 or file_bytes > MAX_UNCOMPRESSED:
-		return "A file in this game exceeds the 512 MiB per-file limit. " + DIRECT_HINT
+		return Locale.glue(["A file in this game exceeds the 512 MiB per-file limit. ", DIRECT_HINT])
 	if already_planned > budget - file_bytes:
-		return "The unpacked game exceeds the %s limit. " % String.humanize_size(budget) + DIRECT_HINT
+		return Locale.glue([Locale.say("The unpacked game exceeds the {0} limit. ", [String.humanize_size(budget)]), DIRECT_HINT])
 	return ""
 
 
@@ -1149,7 +1149,7 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 	_extracted = PackedStringArray()
 	var declared := zip_declared_sizes(zip_path)
 	if not bool(declared.get("ok", false)):
-		_archive_error = "This ZIP format cannot be installed by the Launcher. " + DIRECT_HINT
+		_archive_error = Locale.glue(["This ZIP format cannot be installed by the Launcher. ", DIRECT_HINT])
 		return false
 	var planned: Array = []
 	var total := 0
@@ -1173,10 +1173,10 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 		return false
 	var remaining := disk_free_bytes(dest_dir)
 	if total > MAX_UNCOMPRESSED and remaining < 0:
-		_archive_error = "Could not confirm free space for this large game. " + DIRECT_HINT
+		_archive_error = Locale.glue(["Could not confirm free space for this large game. ", DIRECT_HINT])
 		return false
 	if remaining >= 0 and remaining < total:
-		_archive_error = "Unpacking needs %s. Only %s is free. Free up space and retry." % [String.humanize_size(total), String.humanize_size(remaining)]
+		_archive_error = Locale.say("Unpacking needs {0}. Only {1} is free. Free up space and retry.", [String.humanize_size(total), String.humanize_size(remaining)])
 		return false
 	var temp := dest_dir + ".partial"
 	_remove_dir(temp)
@@ -1345,16 +1345,18 @@ func overlay_block_reason(parent_uid: String) -> String:
 
 
 func launch_failure_text(exe: String) -> String:
-	return "Failed to start %s (the operating system did not start it)" % exe.get_file()
+	return Locale.say("Failed to start {0} (the operating system did not start it)", [exe.get_file()])
 
 
 func uninstall_prompt(name: String, running: bool, with_mods: bool = false) -> String:
-	var text := "This removes %s from this computer." % name
+	var pieces: Array = [Locale.say("This removes {0} from this computer.", [name])]
 	if with_mods:
-		text += " Its mods are removed too."
+		pieces.append(" Its mods are removed too.")
 	if running:
-		text += " The game is running and will be closed."
-	return text
+		pieces.append(" The game is running and will be closed.")
+	if pieces.size() == 1:
+		return str(pieces[0])
+	return Locale.glue(pieces)
 
 
 func listing_failure_text(listing: Dictionary) -> String:
@@ -1429,8 +1431,8 @@ func http_failure_text(code: int) -> String:
 		451:
 			return "This file is unavailable on this network (451). Contact your network administrator."
 	if code >= 500 and code < 600:
-		return "The download service is unavailable (%s). Wait a few minutes and try again." % code
-	return "Could not download this file (%s). Return to your library and try again." % code
+		return Locale.say("The download service is unavailable ({0}). Wait a few minutes and try again.", [code])
+	return Locale.say("Could not download this file ({0}). Return to your library and try again.", [code])
 
 
 func _stop_reason(game_uid: String, started: int, last: int, now: int, gave_up: bool) -> String:
@@ -1446,7 +1448,7 @@ func space_error_for(free_bytes: int, need: int, folder: String) -> String:
 		return ""
 	if free_bytes >= need:
 		return ""
-	return "Not enough free space in %s" % folder
+	return Locale.say("Not enough free space in {0}", [folder])
 
 
 func disk_free_bytes(path: String) -> int:
@@ -1471,7 +1473,7 @@ func write_failure(path: String) -> String:
 	var folder := path.get_base_dir()
 	if folder == "":
 		folder = path
-	return "Could not write the file in %s. The disk may be full or the folder is not writable." % folder
+	return Locale.say("Could not write the file in {0}. The disk may be full or the folder is not writable.", [folder])
 
 
 func should_mark_executable(host_os: String, path: String) -> bool:
@@ -1578,8 +1580,8 @@ func channel_missing_text(channel: String, rows: Variant, host_os: String) -> St
 		asked = "stable"
 	var have := available_channels(rows, host_os)
 	if have.is_empty():
-		return "No download for channel %s." % asked
-	return "No download for channel %s. Available: %s" % [asked, ", ".join(have)]
+		return Locale.say("No download for channel {0}.", [asked], [0])
+	return Locale.say("No download for channel {0}. Available: {1}", [asked, ", ".join(have)], [0])
 
 
 func _is_zip(path: String) -> bool:

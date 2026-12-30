@@ -69,7 +69,7 @@ func _draw_list() -> void:
 		_box.add_child(note)
 	var full: bool = Session.accounts().size() >= Session.MAX_ACCOUNTS
 	if full:
-		_box.add_child(_wrapped("You can keep up to %d accounts. Remove one to add another." % Session.MAX_ACCOUNTS))
+		_box.add_child(_wrapped(Locale.say("You can keep up to {0} accounts. Remove one to add another.", [Session.MAX_ACCOUNTS])))
 	var buttons := HBoxContainer.new()
 	buttons.add_theme_constant_override("separation", 8)
 	var add := Brand.button("Add an account", "PrimaryButton")
@@ -116,10 +116,10 @@ static func _row(entry: Dictionary, changed: Callable) -> Control:
 	var names := VBoxContainer.new()
 	names.add_theme_constant_override("separation", 0)
 	names.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	names.add_child(_short(title, "Body"))
+	names.add_child(_short(title, "Body", title != "Account"))
 	var under := "Signed out" if ended else (username if username != title else "")
 	if under != "":
-		names.add_child(_short(under, "Muted"))
+		names.add_child(_short(under, "Muted", under != "Signed out"))
 	row.add_child(names)
 	if bool(entry.get("active", false)):
 		var pill := Brand.status_pill("Active", "ok")
@@ -131,7 +131,7 @@ static func _row(entry: Dictionary, changed: Callable) -> Control:
 	row.add_child(go)
 	var remove := Brand.button("Remove", "QuietButton")
 	remove.pressed.connect(func () -> void:
-		Confirm.ask("account_remove", "Remove %s?" % title, "This account is signed out on this computer. Installed games stay.", func () -> void:
+		Confirm.ask("account_remove", Locale.say("Remove {0}?", [title]), "This account is signed out on this computer. Installed games stay.", func () -> void:
 			changed.call(Session.remove_account(uid))
 		)
 	)
@@ -152,8 +152,10 @@ static func avatar(title: String, url: String) -> Control:
 	return picture
 
 
-static func _short(text: String, variation: String) -> Label:
+static func _short(text: String, variation: String, data := false) -> Label:
 	var label := Brand.label(text, variation)
+	if data:
+		label.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	label.autowrap_mode = TextServer.AUTOWRAP_OFF
 	label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	label.clip_text = true

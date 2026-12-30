@@ -676,7 +676,7 @@ func refuse_login(reason: String) -> void:
 	var text := "Chat login failed"
 	var detail := reason.strip_edges()
 	if detail != "" and detail.to_lower() != nick.to_lower():
-		text += ": " + detail
+		text = Locale.say("Chat login failed: {0}", [detail])
 	status.emit(text)
 
 
@@ -695,7 +695,9 @@ func play_invite_label(title: String) -> String:
 
 
 func play_invite_line(who: String, title: String) -> String:
-	return "%s invited you to play %s" % [who, play_invite_label(title)]
+	var label := play_invite_label(title)
+	var gloss: Array = [1] if label == "a game" else []
+	return Locale.say("{0} invited you to play {1}", [who, label], gloss)
 
 
 ## What the server said no to, as `{target, text}`, or an empty dictionary for anything else. Only
@@ -712,17 +714,17 @@ func send_refusal(parsed: Dictionary) -> Dictionary:
 	var reason := str(params[params.size() - 1]).strip_edges()
 	match command:
 		"401":
-			return {"target": target, "text": "%s is not online, so the message was not delivered." % target}
+			return {"target": target, "text": Locale.say("{0} is not online, so the message was not delivered.", [target])}
 		"403":
-			return {"target": target, "text": "%s is not a chat that exists." % target}
+			return {"target": target, "text": Locale.say("{0} is not a chat that exists.", [target])}
 		"404":
-			return {"target": target, "text": "The message to %s was not delivered. %s" % [target, reason]}
+			return {"target": target, "text": Locale.say("The message to {0} was not delivered. {1}", [target, reason])}
 		"442":
-			return {"target": target, "text": "You are not in %s." % target}
+			return {"target": target, "text": Locale.say("You are not in {0}.", [target])}
 		"477", "531":
-			return {"target": target, "text": "%s is not taking messages from you. %s" % [target, reason]}
+			return {"target": target, "text": Locale.say("{0} is not taking messages from you. {1}", [target, reason])}
 		"482":
-			return {"target": target, "text": "You are not allowed to do that in %s." % target}
+			return {"target": target, "text": Locale.say("You are not allowed to do that in {0}.", [target])}
 		"411", "412":
 			return {"target": target, "text": "There was nothing to send."}
 	return {}
@@ -749,7 +751,7 @@ func state_text() -> String:
 		return "Connecting"
 	if _retry_msec > 0:
 		var left := ceili(maxf(0.0, float(_retry_msec - Time.get_ticks_msec()) / 1000.0))
-		return "Reconnecting in %d s" % maxi(1, left)
+		return Locale.say("Reconnecting in {0} s", [maxi(1, left)])
 	return "Connecting"
 
 

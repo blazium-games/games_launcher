@@ -312,9 +312,9 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 				return {"ok": false, "error": "That game is not installed"}
 			var title := Session.display_name(Session.game_title(game_uid), game_uid)
 			var running := Installs.is_running(game_uid)
-			return Confirm.ask("uninstall", "Uninstall %s?" % title, Installs.uninstall_prompt(title, running), func ():
+			return Confirm.ask("uninstall", Locale.say("Uninstall {0}?", [title]), Installs.uninstall_prompt(title, running), func ():
 				var removed := Installs.uninstall(game_uid, true)
-				_outcome("uninstall", removed, "%s uninstalled" % title)
+				_outcome("uninstall", removed, Locale.say("{0} uninstalled", [title]))
 			)
 		"launch":
 			Session.invalidate_library()
@@ -337,11 +337,11 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			var price := int(quoted.get("price_cents", args.get("amount_cents", 0)))
 			var edition := Session.edition_text(quoted)
 			var detail := title if edition == "" else "%s. %s" % [title, edition]
-			return Confirm.ask("purchase", "Buy %s?" % title, Session.purchase_confirm_text(total, detail), func ():
+			return Confirm.ask("purchase", Locale.say("Buy {0}?", [title]), Session.purchase_confirm_text(total, detail), func ():
 				var result := Session.purchase(game_uid, kind, price, total, Session.purchase_key(game_uid, kind, total))
 				if Session.ok(result):
 					Session.clear_purchase_key(game_uid, kind, total)
-				_outcome("purchase", result, "Bought %s" % title)
+				_outcome("purchase", result, Locale.say("Bought {0}", [title]))
 			)
 		"top_up_link":
 			Session.load_payment_options()
@@ -373,8 +373,8 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			return Session.friends_playing()
 		"friend_request":
 			var who := str(args.get("username", "")).strip_edges().to_lower()
-			return Confirm.ask("friend", "Send friend request?", "Send a friend request to %s" % who, func ():
-				_outcome("friend", Session.send_friend_request(who), "Friend request sent to %s" % who)
+			return Confirm.ask("friend", "Send friend request?", Locale.say("Send a friend request to {0}", [who]), func ():
+				_outcome("friend", Session.send_friend_request(who), Locale.say("Friend request sent to {0}", [who]))
 			)
 		"friend_respond":
 			if typeof(args.get("accept")) != TYPE_BOOL:
@@ -390,15 +390,15 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			var target_uid := str(resolved["uid"])
 			var target_name := str(resolved["username"])
 			var verb := "Accept" if accept else "Decline"
-			return Confirm.ask("friend_respond", "%s %s?" % [verb, target_name], "%s friend request from %s" % [verb, target_name], func ():
+			return Confirm.ask("friend_respond", Locale.say("{0} {1}?", [verb, target_name], [0]), Locale.say("{0} friend request from {1}", [verb, target_name], [0]), func ():
 				var res := Session.respond_friend_request(target_uid, accept)
-				var done := "Accepted friend request from %s" % target_name if accept else "Declined friend request from %s" % target_name
+				var done := Locale.say("Accepted friend request from {0}", [target_name]) if accept else Locale.say("Declined friend request from {0}", [target_name])
 				_outcome("friend_respond", res, done)
 			)
 		"unfriend":
 			var former := str(args.get("username", "")).strip_edges().to_lower()
-			return Confirm.ask("unfriend", "Remove %s?" % former, "%s will be removed from your friends, or their pending request taken back." % former, func ():
-				_outcome("unfriend", Session.remove_friend(former), "%s removed" % former)
+			return Confirm.ask("unfriend", Locale.say("Remove {0}?", [former]), Locale.say("{0} will be removed from your friends, or their pending request taken back.", [former]), func ():
+				_outcome("unfriend", Session.remove_friend(former), Locale.say("{0} removed", [former]))
 			)
 		"open_friends":
 			Shell.open_friends()
@@ -428,24 +428,24 @@ func _run(args: Dictionary, name: String) -> Dictionary:
 			var channel := IrcClient.game_channel(raw_target) if is_game else raw_target
 			var shown := "%s chat" % Session.display_name(Session.game_title(raw_target), raw_target) if is_game else raw_target
 			var message := str(args.get("text", ""))
-			return Confirm.ask("send", "Send this message?", "To %s: %s" % [shown, message], func ():
+			return Confirm.ask("send", "Send this message?", Locale.say("To {0}: {1}", [shown, message]), func ():
 				if is_game:
 					# The same path as the Chat window: the chat is opened in the store and joined, window or not.
 					ChatStore.open(ChatStore.key_game(raw_target), Session.display_name(Session.game_title(raw_target), raw_target), true, raw_target.to_lower(), channel)
 					IrcClient.join_game(raw_target)
 				var sent: Dictionary = IrcClient.send_message(channel, message)
-				var done := "Message sent to %s" % shown
+				var done := Locale.say("Message sent to {0}", [shown])
 				if bool(sent.get("queued", false)):
-					done = "Chat is reconnecting. The message to %s will be sent when it is back." % shown
+					done = Locale.say("Chat is reconnecting. The message to {0} will be sent when it is back.", [shown])
 				_outcome("send", {"ok": bool(sent.get("ok", false)), "error": str(sent.get("error", ""))} if not bool(sent.get("ok", false)) else {"ok": true, "queued": bool(sent.get("queued", false))}, done)
 			)
 		"invite":
 			var friend := str(args.get("username", "")).strip_edges().to_lower()
 			var invite_uid := str(args.get("game_uid", "")).strip_edges()
 			var invite_game := Session.display_name(Session.game_title(invite_uid), invite_uid)
-			return Confirm.ask("invite", "Invite %s?" % friend, "Invite %s to play %s" % [friend, invite_game], func ():
+			return Confirm.ask("invite", Locale.say("Invite {0}?", [friend]), Locale.say("Invite {0} to play {1}", [friend, invite_game]), func ():
 				var invited := IrcClient.send_invite(friend, invite_uid)
-				_outcome("invite", {"ok": true} if invited else {"ok": false, "error": "The invite was not sent. Check that chat is connected."}, "Invite sent to %s" % friend)
+				_outcome("invite", {"ok": true} if invited else {"ok": false, "error": "The invite was not sent. Check that chat is connected."}, Locale.say("Invite sent to {0}", [friend]))
 			)
 		"cli_status":
 			return {"ok": true, "cli": LauncherUpdates.cli_status()}

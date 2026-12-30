@@ -2,6 +2,7 @@ extends Node
 ## Local installs under the user data path. Launch only after the host says the account owns the game.
 
 signal progress(game_uid: String, received: int, total: int)
+signal unpacking(game_uid: String, percent: int)
 signal changed(game_uid: String)
 
 const LabPolicy := preload("res://scripts/lab_policy.gd")
@@ -30,10 +31,80 @@ var _os_override: String = ""
 var _free_override: int = -1
 var _exec_marked: PackedStringArray = []
 var _extracted: PackedStringArray = []
+var _job: Unpacking
 
 
-func _ready() -> void:
-	pass
+## One download is unpacked at a time, in a thread, so the window keeps reacting. While the thread runs,
+## _archive_error and _extracted belong to it. Everything that both sides need is in here, behind the lock.
+class Unpacking:
+	extends RefCounted
+
+	# Creating a file takes about as long as writing this much.
+	const FILE_COST := 256 * 1024
+	const CLEAN_UP_MS := 2000
+
+	var game_uid := ""
+	var parent_uid := ""
+	var thread := Thread.new()
+	var _lock := Mutex.new()
+	var _percent := -1
+	var _stopped := false
+	var _placing := false
+	var _leave_at := 0
+
+	## -1 until the first file. A download that is not an archive has nothing to unpack.
+	func percent() -> int:
+		_lock.lock()
+		var value := _percent
+		_lock.unlock()
+		return value
+
+	func report(bytes: int, files: int, all_bytes: int, all_files: int) -> void:
+		var whole := maxi(1, all_bytes + all_files * FILE_COST)
+		_lock.lock()
+		_percent = int(100.0 * float(bytes + files * FILE_COST) / float(whole))
+		_lock.unlock()
+
+	## Has no effect once the new files are being put in place, because that must be finished.
+	func stop() -> void:
+		_lock.lock()
+		_stopped = not _placing
+		_lock.unlock()
+
+	func stopped() -> bool:
+		_lock.lock()
+		var value := _stopped
+		_lock.unlock()
+		return value
+
+	## The last moment to stop. True means that the installed version is replaced now.
+	func may_place() -> bool:
+		_lock.lock()
+		_placing = not _stopped
+		var value := _placing
+		_lock.unlock()
+		return value
+
+	## The Launcher closes. Folders that take long to delete are left for the next install.
+	func close() -> void:
+		stop()
+		_lock.lock()
+		_leave_at = Time.get_ticks_msec() + CLEAN_UP_MS
+		_lock.unlock()
+
+	func must_leave() -> bool:
+		_lock.lock()
+		var value := _leave_at > 0 and Time.get_ticks_msec() > _leave_at
+		_lock.unlock()
+		return value
+
+
+## Closing the Launcher stops the unpacking. An install that is already putting its files in place is finished.
+func _exit_tree() -> void:
+	if _job != null:
+		_job.close()
+		_job.thread.wait_to_finish()
+		_job = null
 
 
 func _download(url: String, part: String, game_uid: String, _paint: bool) -> Dictionary:
@@ -154,7 +225,7 @@ func status(game_uid: String) -> String:
 
 
 func uninstall(game_uid: String, close_running: bool = false) -> Dictionary:
-	if install_in_progress(game_uid):
+	if install_in_progress(game_uid) or _unpacks_for(game_uid):
 		return {"ok": false, "error": "Wait for the install to finish"}
 	if is_running(game_uid) and not close_running:
 		return {"ok": false, "error": "The game is running and will be closed", "running": true}
@@ -203,6 +274,8 @@ func launch(game_uid: String) -> Dictionary:
 # _verified_launch returns the installed launch file when it is still inside the game folder
 # and still matches the hash recorded at install. Every launch path goes through it.
 func _verified_launch(game_uid: String) -> Dictionary:
+	if _unpacks_for(game_uid):
+		return {"ok": false, "error": "Wait for the install to finish"}
 	var exe := FileAccess.get_file_as_string(_marker(game_uid)).strip_edges()
 	if not _path_in_game(game_uid, exe):
 		return {"ok": false, "error": "Installed file is outside the game folder"}
@@ -307,7 +380,7 @@ func _install_painted(game_uid: String, file_uid: String, channel: String) -> Di
 	var part := str(prepared.get("dest", "")) + ".part"
 	var fetched := await _lab_package(prepared, part)
 	if not fetched.is_empty():
-		var local := _store(prepared, fetched)
+		var local := await _store_in_thread(prepared, fetched)
 		_release_install(game_uid)
 		return local
 	for attempt in 3:
@@ -319,7 +392,7 @@ func _install_painted(game_uid: String, file_uid: String, channel: String) -> Di
 		if _cancelled(game_uid):
 			fetched = {"code": 0, "error": "Install cancelled", "cancelled": true}
 			break
-	var stored := _store(prepared, fetched)
+	var stored := await _store_in_thread(prepared, fetched)
 	_release_install(game_uid)
 	return stored
 
@@ -461,6 +534,49 @@ func _prepare(game_uid: String, file_uid: String, picked: String = "") -> Dictio
 	}
 
 
+## True while files are unpacked for this game or for one of its mods.
+func _unpacks_for(game_uid: String) -> bool:
+	return _job != null and game_uid != "" and (_job.game_uid == game_uid or _job.parent_uid == game_uid)
+
+
+## Runs _store in a thread, after the installs that came first.
+func _store_in_thread(prepared: Dictionary, fetched: Dictionary) -> Dictionary:
+	var game_uid := str(prepared.get("game_uid", ""))
+	var code := int(fetched.get("code", 0))
+	if bool(fetched.get("cancelled", false)) or code < 200 or code >= 300:
+		return _store(prepared, fetched)
+	if _job != null:
+		unpacking.emit(game_uid, 0)
+	while _job != null:
+		await get_tree().process_frame
+		if _cancelled(game_uid):
+			return _store(prepared, {"cancelled": true, "part": fetched.get("part", "")})
+	var job := Unpacking.new()
+	job.game_uid = game_uid
+	job.parent_uid = str(prepared.get("parent_uid", ""))
+	_job = job
+	var result: Dictionary
+	if job.thread.start(_store.bind(prepared, fetched)) == OK:
+		var shown := -1
+		while job.thread.is_alive():
+			if _cancelled(game_uid):
+				job.stop()
+			if job.percent() != shown:
+				shown = job.percent()
+				unpacking.emit(game_uid, shown)
+			await get_tree().process_frame
+		result = job.thread.wait_to_finish()
+	else:
+		result = _store(prepared, fetched)
+	_job = null
+	if bool(result.get("ok", false)):
+		changed.emit(game_uid)
+	elif job.stopped():
+		result["cancelled"] = true
+	return result
+
+
+## Checks a download and puts its files in place. It runs in a thread, so it must not use nodes or signals.
 func _store(prepared: Dictionary, fetched: Dictionary) -> Dictionary:
 	var game_uid := str(prepared.get("game_uid", ""))
 	var dest := str(prepared.get("dest", ""))
@@ -530,8 +646,6 @@ func _store(prepared: Dictionary, fetched: Dictionary) -> Dictionary:
 		if not _write_text(_overlay_marker(game_uid), target) or not _write_text(_marker(game_uid), target):
 			return {"ok": false, "error": "Could not record the install"}
 		_write_record(game_uid, prepared, target)
-		changed.emit(game_uid)
-		progress.emit(game_uid, size, size)
 		return {"ok": true, "path": target, "status": "installed"}
 	var launch := dest
 	var launch_sha := got
@@ -553,8 +667,6 @@ func _store(prepared: Dictionary, fetched: Dictionary) -> Dictionary:
 		return {"ok": false, "error": "Could not record the install"}
 	if not _write_record(game_uid, prepared, launch, launch_sha) or not _write_text(_marker(game_uid), launch):
 		return {"ok": false, "error": "Could not record the install"}
-	changed.emit(game_uid)
-	progress.emit(game_uid, size, size)
 	return {"ok": true, "path": launch, "status": "installed"}
 
 
@@ -974,7 +1086,7 @@ func set_mod_on(parent_uid: String, mod_uid: String, on: bool) -> Dictionary:
 		return {"ok": true}
 	if is_running(parent_uid):
 		return {"ok": false, "error": "Close the game first"}
-	if install_in_progress(mod_uid) or install_in_progress(parent_uid):
+	if install_in_progress(mod_uid) or install_in_progress(parent_uid) or _unpacks_for(parent_uid):
 		return {"ok": false, "error": "Wait for the install to finish"}
 	var target := _mod_target(mod_uid)
 	var files := _manifest(mod_uid)
@@ -1150,6 +1262,8 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 	var declared := zip_declared_sizes(zip_path)
 	if not bool(declared.get("ok", false)):
 		_archive_error = "This ZIP format cannot be installed by the Launcher. " + DIRECT_HINT
+		if bool(declared.get("damaged", false)):
+			_archive_error = "The archive is damaged. " + FIX_ARCHIVE
 		return false
 	var planned: Array = []
 	var total := 0
@@ -1169,7 +1283,7 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 		first.get_or_add(str(entry.get("name", "")), entry)
 		planned.append({"name": rel, "size": declared_size, "entry": first.get(rel, entry)})
 	if planned.is_empty():
-		_archive_error = "The archive has no files to install."
+		_archive_error = "The archive is damaged. " + FIX_ARCHIVE if bool(declared.get("damaged", false)) else "The archive has no files to install."
 		return false
 	var remaining := disk_free_bytes(dest_dir)
 	if total > MAX_UNCOMPRESSED and remaining < 0:
@@ -1188,7 +1302,13 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 	DirAccess.make_dir_recursive_absolute(root)
 	var uncompressed := 0
 	var failed := false
-	for item in planned:
+	for n in planned.size():
+		var item: Dictionary = planned[n]
+		if _job != null:
+			_job.report(uncompressed, n, total, planned.size())
+			if _job.stopped():
+				failed = true
+				break
 		var rel := str(item.get("name", ""))
 		var declared_size := int(item.get("size", 0))
 		var out := root.path_join(rel).simplify_path()
@@ -1228,6 +1348,9 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 	reader.close()
 	if not failed and launch_entry != null and choose_launch_name(_extracted, str(launch_entry), os_name()) == "":
 		_archive_error = "The archive has no launch file."
+		failed = true
+	if _job != null and (_job.stopped() or (not failed and not _job.may_place())):
+		_archive_error = "Install cancelled"
 		failed = true
 	# No swap or overlay write is safe after even one partial file.
 	if failed:
@@ -1861,6 +1984,7 @@ func _swap_dir(temp: String, dest: String) -> bool:
 	return true
 
 
+## "damaged" is set when a part of the archive is missing.
 func zip_declared_sizes(path: String) -> Dictionary:
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
@@ -1868,19 +1992,19 @@ func zip_declared_sizes(path: String) -> Dictionary:
 	var length := file.get_length()
 	if length < 22:
 		file.close()
-		return {"ok": false}
+		return {"ok": false, "damaged": true}
 	var tail_n := mini(length, 22 + 65535)
 	file.seek(length - tail_n)
 	var tail := file.get_buffer(tail_n)
 	var eocd := _find_eocd(tail)
 	if eocd < 0 or eocd + 22 > tail.size():
 		file.close()
-		return {"ok": false}
+		return {"ok": false, "damaged": true}
 	var cd_size := _u32(tail, eocd + 12)
 	var cd_off := _u32(tail, eocd + 16)
 	if cd_size < 0 or cd_size > MAX_ZIP_DIRECTORY or cd_off < 0 or cd_off == 0xFFFFFFFF or cd_off + cd_size > length:
 		file.close()
-		return {"ok": false}
+		return {"ok": false, "damaged": cd_size != 0xFFFFFFFF and cd_off != 0xFFFFFFFF and cd_off + cd_size > length}
 	file.seek(cd_off)
 	var cd := file.get_buffer(cd_size)
 	file.close()
@@ -1909,7 +2033,8 @@ func zip_declared_sizes(path: String) -> Dictionary:
 		entries.append({"name": name, "size": uncompressed, "packed": compressed, "at": _u32(cd, pos + 42),
 			"method": _u16(cd, pos + 10), "encrypted": _u16(cd, pos + 8) & 1 == 1, "crc": cd.slice(pos + 16, pos + 20)})
 		pos = next
-	return {"ok": true, "entries": entries}
+	# The end that was found can belong to an archive inside this one.
+	return {"ok": true, "entries": entries, "damaged": entries.is_empty() and _u16(tail, eocd + 10) > 0}
 
 
 ## The content of one file, or fewer bytes than the archive says when it is damaged.
@@ -1983,6 +2108,9 @@ func _remove_dir(path: String) -> void:
 	dir.list_dir_begin()
 	var name := dir.get_next()
 	while name != "":
+		if _job != null and _job.must_leave():
+			dir.list_dir_end()
+			return
 		if name != "." and name != "..":
 			var child := path.path_join(name)
 			# A link is removed itself. What it points to stays.

@@ -119,6 +119,7 @@ func _ready() -> void:
 	Session.account_step_changed.connect(_on_account_step)
 	# Chat status (connected, reconnecting, login failed) belongs to the Chat window, not to the store pages.
 	Installs.progress.connect(_on_install_progress)
+	Installs.unpacking.connect(_on_unpacking)
 	Session.authenticated.connect(func () -> void:
 		_paint_account()
 		_show("home", {})
@@ -1489,6 +1490,15 @@ func _on_install_progress(game_uid: String, received: int, total: int) -> void:
 		_note("Downloading %s of %s (%d%%)" % [_bytes(received), _bytes(total), int(100.0 * float(received) / float(total))])
 	else:
 		_note("Downloading %s" % _bytes(received))
+
+
+func _on_unpacking(game_uid: String, percent: int) -> void:
+	if game_uid != _install_uid:
+		return
+	var bar := _body.get_node_or_null("InstallBar") as ProgressBar
+	if bar != null:
+		bar.value = percent
+	_note("Unpacking (%d%%)" % percent)
 
 
 func _checkout(uid: String) -> void:

@@ -577,10 +577,16 @@ func resolve_channel(channel: String, listing_channel: String = "") -> String:
 	return chosen
 
 
+## True for a demo. The upload says so, or the build belongs to an app with the name "demo".
+func is_demo(row: Dictionary) -> bool:
+	return bool(row.get("is_demo", false)) or str(row.get("app", "")).to_lower() == "demo"
+
+
+## The newest file of the full game in this channel. A demo only counts when the channel has nothing else.
 func pick_from_rows(rows: Variant, channel: String, host_os: String) -> String:
 	if not (rows is Array) or not CHANNELS.has(channel):
 		return ""
-	var fallback := ""
+	var found := ["", "", "", ""]
 	for row in rows:
 		if not (row is Dictionary):
 			continue
@@ -593,11 +599,13 @@ func pick_from_rows(rows: Variant, channel: String, host_os: String) -> String:
 			continue
 		if str(row.get("channel", "")).to_lower() != channel:
 			continue
-		if bool(row.get("latest", false)):
+		var place := (2 if is_demo(row) else 0) + (0 if bool(row.get("latest", false)) else 1)
+		if found[place] == "":
+			found[place] = uid
+	for uid: String in found:
+		if uid != "":
 			return uid
-		if fallback.is_empty():
-			fallback = uid
-	return fallback
+	return ""
 
 
 ## The channel to download from and its file, or empty values when there is none. A named channel is

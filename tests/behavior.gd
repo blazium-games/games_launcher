@@ -159,6 +159,18 @@ func _channels(installs: Node) -> void:
 	check(installs.pick_from_rows(rows, "stable", "windows") == "stable-file", "stable not beta")
 	check(installs.pick_from_rows(rows, "beta", "windows") == "beta-file", "beta when asked")
 	check(installs.pick_from_rows(rows, "dev", "windows") == "", "dev file is not windows")
+	var with_demo: Array = [
+		{"file_uid": "demo-app", "app": "demo", "os": "windows", "channel": "stable", "downloadable": true, "latest": true},
+		{"file_uid": "demo-mark", "app": "", "is_demo": true, "os": "windows", "channel": "stable", "downloadable": true, "latest": true},
+	]
+	check(installs.pick_from_rows(with_demo, "stable", "windows") == "demo-app", "a game with only a demo installs the demo")
+	with_demo.append({"file_uid": "full-old", "app": "", "os": "windows", "channel": "stable", "downloadable": true, "latest": false})
+	check(installs.pick_from_rows(with_demo, "stable", "windows") == "full-old", "the full game before a newer demo")
+	with_demo.append({"file_uid": "full", "app": "", "os": "windows", "channel": "stable", "downloadable": true, "latest": true})
+	check(installs.pick_from_rows(with_demo, "stable", "windows") == "full", "the newest full game before the demo")
+	check(installs.plan_update({"file_uid": "full", "channel": "stable"}, {"files": with_demo}, "windows").is_empty(), "the demo is no update for the full game")
+	check(installs.plan_update({"file_uid": "demo-app", "channel": "stable"}, {"files": with_demo}, "windows").get("file_uid") == "full", "an installed demo gets the full game as its update")
+	check(installs.pick_from_rows([{"file_uid": "tool", "app": "hub", "os": "windows", "channel": "stable", "downloadable": true, "latest": true}] + with_demo, "stable", "windows") == "tool", "another app is not a demo")
 	var legacy: Dictionary = installs.plan_update({}, {"channel": "", "files": rows}, "windows")
 	check(str(legacy.get("file_uid", "")) == "stable-file", "legacy install updates on stable")
 	var same: Dictionary = installs.plan_update({"file_uid": "stable-file", "channel": "stable"}, {"files": rows}, "windows")

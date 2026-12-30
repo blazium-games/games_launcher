@@ -42,6 +42,7 @@ PLATFORM_ASSETS = {
 SCRIPTS = [
     "res://tests/mod_install.gd",
     "res://tests/archive_checks.gd",
+    "res://tests/unpack_thread.gd",
     "res://tests/mod_switch.gd",
     "res://tests/behavior.gd",
     "res://tests/login_page.gd",

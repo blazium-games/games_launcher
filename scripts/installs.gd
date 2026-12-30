@@ -16,8 +16,10 @@ const MAX_DOWNLOAD_BYTES := 32 * 1024 * 1024 * 1024
 const MAX_UNCOMPRESSED := 512 * 1024 * 1024
 const MAX_GAME_EXPANDED := 5 * 1024 * 1024 * 1024
 const MAX_ZIP_DIRECTORY := 32 * 1024 * 1024
+const FIX_ARCHIVE := "The creator has to upload a corrected build."
 const DIRECT_HINT := "If the game page offers a direct download, use it and unpack the ZIP manually. Otherwise, ask the creator for a split build."
 var _archive_error := ""
+var _large_file := 64 * 1024 * 1024
 const MODS_DIR := "mods"
 
 var _procs: Dictionary = {}
@@ -518,7 +520,7 @@ func _store(prepared: Dictionary, fetched: Dictionary) -> Dictionary:
 		var before := _manifest(game_uid)
 		if not _extract_zip(dest, place, MAX_UNCOMPRESSED, false):
 			DirAccess.remove_absolute(dest)
-			return {"ok": false, "error": "Could not extract the mod"}
+			return {"ok": false, "error": _archive_error if _archive_error != "" else "Could not extract the mod"}
 		DirAccess.remove_absolute(dest)
 		_write_manifest(game_uid, _extracted)
 		# A file that the new version no longer has must not be loaded again.
@@ -1112,6 +1114,20 @@ func _zip_entry_ok(name: String) -> bool:
 	return rel != ""
 
 
+## Why Windows did not store a file with this name, or "" when the name is fine.
+func archive_name_error(rel: String, host_os: String) -> String:
+	if host_os != "windows":
+		return ""
+	for part in rel.split("/", false):
+		var stem := part.get_slice(".", 0).strip_edges(false).to_upper()
+		var port := stem.trim_prefix("COM") if stem.begins_with("COM") else stem.trim_prefix("LPT")
+		var device := stem in ["CON", "PRN", "AUX", "NUL"] or (port != stem and port.length() == 1 and port.is_valid_int())
+		var odd := Array("?*\"<>|\t".split("")).any(func (character: String) -> bool: return part.contains(character))
+		if device or odd:
+			return "The archive has a name that Windows cannot store: %s. " % rel + FIX_ARCHIVE
+	return ""
+
+
 func archive_size_error(file_bytes: int, already_planned: int, budget: int) -> String:
 	if file_bytes < 0 or file_bytes > MAX_UNCOMPRESSED:
 		return "A file in this game exceeds the 512 MiB per-file limit. " + DIRECT_HINT
@@ -1129,6 +1145,8 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 		return false
 	var planned: Array = []
 	var total := 0
+	# When a name appears twice, ZIPReader gives the first file for both.
+	var first := {}
 	for entry in declared.get("entries", []):
 		if not (entry is Dictionary):
 			continue
@@ -1140,7 +1158,8 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 		if not _archive_error.is_empty():
 			return false
 		total += declared_size
-		planned.append({"name": rel, "size": declared_size})
+		first.get_or_add(str(entry.get("name", "")), entry)
+		planned.append({"name": rel, "size": declared_size, "entry": first.get(rel, entry)})
 	if planned.is_empty():
 		_archive_error = "The archive has no files to install."
 		return false
@@ -1153,8 +1172,9 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 		return false
 	var temp := dest_dir + ".partial"
 	_remove_dir(temp)
-	var reader := ZIPReader.new()
-	if reader.open(zip_path) != OK:
+	var reader := FileAccess.open(zip_path, FileAccess.READ)
+	if reader == null:
+		_archive_error = "The archive is damaged. Try again."
 		return false
 	var root := temp.simplify_path()
 	DirAccess.make_dir_recursive_absolute(root)
@@ -1170,13 +1190,22 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 			failed = true
 			break
 		DirAccess.make_dir_recursive_absolute(out.get_base_dir())
-		var bytes := PackedByteArray() if declared_size == 0 else reader.read_file(rel)
+		var source: Dictionary = item.get("entry", {})
+		if declared_size > 0 and int(source.get("size", 0)) != declared_size:
+			_archive_error = "The archive has two different files with the same name: %s. " % rel + FIX_ARCHIVE
+			failed = true
+			break
+		var bytes := PackedByteArray() if declared_size == 0 else _read_entry(reader, source)
 		if bytes.size() != declared_size or uncompressed + bytes.size() > max_bytes:
+			_archive_error = "The archive is damaged at %s. Try again. If this continues, tell the creator." % rel
 			failed = true
 			break
 		uncompressed += bytes.size()
 		var out_file := FileAccess.open(out, FileAccess.WRITE)
 		if out_file == null:
+			_archive_error = archive_name_error(rel, os_name())
+			if _archive_error == "":
+				_archive_error = write_failure(out)
 			failed = true
 			break
 		out_file.store_buffer(bytes)
@@ -1184,6 +1213,7 @@ func _extract_zip(zip_path: String, dest_dir: String, max_bytes: int = MAX_UNCOM
 		var wrote := out_file.get_length()
 		out_file.close()
 		if write_err != OK or wrote != bytes.size():
+			_archive_error = write_failure(out)
 			failed = true
 			break
 		_extracted.append(rel)
@@ -1868,9 +1898,55 @@ func zip_declared_sizes(path: String) -> Dictionary:
 			var method := _u16(cd, pos + 10)
 			if _u32(cd, pos + 16) != 0 or not ((method == 0 and compressed == 0) or (method == 8 and compressed > 0)):
 				return {"ok": false}
-		entries.append({"name": name, "size": uncompressed})
+		entries.append({"name": name, "size": uncompressed, "packed": compressed, "at": _u32(cd, pos + 42),
+			"method": _u16(cd, pos + 10), "encrypted": _u16(cd, pos + 8) & 1 == 1, "crc": cd.slice(pos + 16, pos + 20)})
 		pos = next
 	return {"ok": true, "entries": entries}
+
+
+## The content of one file, or fewer bytes than the archive says when it is damaged.
+## ZIPReader looks through the whole list for each file, which takes hours with many thousand files.
+## It needs half the memory, so it still reads the few large ones, and what _unpack cannot read.
+func _read_entry(file: FileAccess, entry: Dictionary) -> PackedByteArray:
+	var size := int(entry.get("size", 0))
+	if size <= _large_file:
+		var bytes := _unpack(file, entry)
+		if bytes.size() == size:
+			return bytes
+	var zip := ZIPReader.new()
+	return zip.read_file(str(entry.get("name", ""))) if zip.open(file.get_path_absolute()) == OK else PackedByteArray()
+
+
+func _unpack(file: FileAccess, entry: Dictionary) -> PackedByteArray:
+	var size := int(entry.get("size", 0))
+	var packed := int(entry.get("packed", 0))
+	var method := int(entry.get("method", -1))
+	if bool(entry.get("encrypted", false)) or (method != 8 and (method != 0 or packed != size)):
+		return PackedByteArray()
+	file.seek(int(entry.get("at", 0)))
+	var head := file.get_buffer(30)
+	if head.size() != 30 or _u32(head, 0) != 0x04034b50:
+		return PackedByteArray()
+	file.seek(file.get_position() + _u16(head, 26) + _u16(head, 28))
+	if packed > file.get_length() - file.get_position():
+		return PackedByteArray()
+	# With this start and end, the packed data of a ZIP is a gzip file. The engine checks the sum in it.
+	var data := PackedByteArray([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255])
+	if method == 8:
+		data.append_array(file.get_buffer(packed))
+	else:
+		# Data that is not packed goes into blocks of at most 65535 bytes.
+		for at in range(0, size, 65535):
+			var count := mini(65535, size - at)
+			var block := PackedByteArray([1 if at + count == size else 0, 0, 0, 0, 0])
+			block.encode_u16(1, count)
+			block.encode_u16(3, count ^ 0xFFFF)
+			data.append_array(block)
+			data.append_array(file.get_buffer(count))
+	data.append_array(entry["crc"])
+	data.resize(data.size() + 4)
+	data.encode_u32(data.size() - 4, size)
+	return data.decompress(size, FileAccess.COMPRESSION_GZIP)
 
 
 func _find_eocd(data: PackedByteArray) -> int:
@@ -1901,7 +1977,8 @@ func _remove_dir(path: String) -> void:
 	while name != "":
 		if name != "." and name != "..":
 			var child := path.path_join(name)
-			if dir.current_is_dir():
+			# A link is removed itself. What it points to stays.
+			if dir.current_is_dir() and not dir.is_link(child):
 				_remove_dir(child)
 			else:
 				dir.remove(name)

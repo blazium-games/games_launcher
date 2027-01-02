@@ -51,9 +51,9 @@ func populate(data: Dictionary) -> void:
 		_text(self, data.intro[i])
 	var actions := HFlowContainer.new()
 	add_child(actions)
-	_link(actions, "Open live tracker", ARTICLE + "#jam-tracker")
-	_link(actions, "Watch Randolph", "https://www.twitch.tv/blazikin_dev")
-	_link(actions, "Send a correction", ARTICLE + "#comments")
+	_link(actions, "Open live tracker", ARTICLE + "#jam-tracker", "the live tracker")
+	_link(actions, "Watch Randolph", "https://www.twitch.tv/blazikin_dev", "Randolph’s Twitch channel")
+	_link(actions, "Send a correction", ARTICLE + "#comments", "the article comments")
 	add_child(HSeparator.new())
 	_text(self, "Creator directory", 21)
 	_search.placeholder_text = "Search by creator, game or genre"
@@ -122,12 +122,12 @@ func _text(parent: Control, content: String, font_size := 0) -> void:
 	parent.add_child(label)
 
 
-func _link(parent: Control, caption: String, url: String) -> void:
+func _link(parent: Control, caption: String, url: String, destination := "") -> void:
 	if not url.begins_with("https://") or caption.is_empty() or caption.length() > 32:
 		return
 	var button := Button.new()
 	button.text = caption
 	button.tooltip_text = url
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	button.pressed.connect(func() -> void: follow.emit(caption, url))
+	button.pressed.connect(func() -> void: follow.emit(destination if not destination.is_empty() else caption, url))
 	parent.add_child(button)

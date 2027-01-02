@@ -31,6 +31,16 @@ func _run() -> void:
 	var reader := roster.new()
 	root.add_child(reader)
 	reader.populate(data)
+	var jam_links: Array = []
+	reader.follow.connect(func(label: String, url: String) -> void: jam_links.append([label, url]))
+	for child in reader.find_children("*", "Button", true, false):
+		if child.text in ["Open live tracker", "Watch Randolph", "Send a correction"]:
+			child.pressed.emit()
+	check(jam_links == [
+		["the live tracker", roster.ARTICLE + "#jam-tracker"],
+		["Randolph’s Twitch channel", "https://www.twitch.tv/blazikin_dev"],
+		["the article comments", roster.ARTICLE + "#comments"],
+	], "give the host a destination for its Open prompt and keep the article links")
 	reader._filter("FANTASY")
 	check(reader._matches.size() == 1, "search by pitch")
 	reader._filter("absent")

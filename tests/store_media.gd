@@ -24,6 +24,20 @@ func _picture(width: int, height: int) -> Image:
 
 
 func _run() -> void:
+	var roster := preload("res://scripts/jam_roster.gd")
+	var item := {"name": "Studio", "pitch": "A fantasy game", "detail": "Prototype", "links": []}
+	var data := {"version": 1, "slug": roster.SLUG, "updated": "Today", "intro": ["a", "b", "c", "d"], "creators": [item]}
+	check(roster.valid(data), "read a published creator snapshot")
+	var reader := roster.new()
+	root.add_child(reader)
+	reader.populate(data)
+	reader._filter("FANTASY")
+	check(reader._matches.size() == 1, "search by pitch")
+	reader._filter("absent")
+	check(reader._matches.is_empty(), "no results")
+	reader.free()
+	data.slug = "other"
+	check(not roster.valid(data), "refuse another article")
 	var images: Node = root.get_node("Images")
 	var external: Node = root.get_node("External")
 

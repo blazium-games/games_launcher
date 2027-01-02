@@ -1,6 +1,7 @@
 extends Control
 ## Player pages. A link opens a page; buying, topping up, and redeeming wait for confirm.
 
+const JamRoster := preload("res://scripts/jam_roster.gd")
 const Brand := preload("res://scripts/brand.gd")
 const StoreInfo := preload("res://scripts/store_info.gd")
 const Browse := preload("res://scripts/browse.gd")
@@ -9,6 +10,8 @@ const LabPolicy := preload("res://scripts/lab_policy.gd")
 const CrashChoice := preload("res://scripts/crash_choice.gd")
 const MOD_RISK := "A mod can run code. It can do everything that the game can do on this computer, such as reading and deleting files. Use only mods from people you trust."
 
+var _jam_card: Dictionary = {}
+var _jam_checked_until := 0
 var _status: Label
 var _title: Label
 var _notice: PanelContainer
@@ -429,6 +432,8 @@ func _show(page: String, extra: Dictionary) -> void:
 			_login()
 		"home":
 			_home()
+		"jam":
+			_jam_article()
 		"library":
 			_library()
 		"wallet":
@@ -719,6 +724,74 @@ func _home() -> void:
 			_shelf_grid(str(item[0]), item[1])
 	if _body.get_child_count() == 0:
 		_body.add_child(Brand.label("Nothing to show right now. Search for a game, or check your connection and open Home again.", "Muted"))
+	if not Session.ui_preview_active() and not LabPolicy.store_hidden():
+		_jam_feature()
+
+
+# Only feature the published story while it is among the ten most recent posts.
+# Requests belong to the current page and are discarded on navigation.
+func _jam_feature() -> void:
+	if Time.get_ticks_msec() >= _jam_checked_until:
+		var index := await _article_json("https://cdn.blazium.online/articles/index.json")
+		if _page != "home":
+			return
+		if index.get("items") is Array:
+			_jam_checked_until = Time.get_ticks_msec() + 600000
+			_jam_card = {}
+			for item in index.items.slice(0, 10):
+				if item is Dictionary and item.get("slug") == JamRoster.SLUG and item.get("title") is String:
+					_jam_card = item
+					break
+	if _jam_card.is_empty():
+		return
+	var panel := Brand.panel()
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	panel.add_child(row)
+	row.add_child(_line(_jam_card.title.left(180)))
+	row.add_child(_press("Read article", "QuietButton", func() -> void: Shell.show_page("jam")))
+	_body.add_child(panel)
+	_body.move_child(panel, 0)
+
+
+func _article_json(url: String) -> Dictionary:
+	var http := HTTPRequest.new()
+	http.timeout = 8.0
+	http.max_redirects = 0
+	http.body_size_limit = 512 * 1024
+	_body.add_child(http)
+	if http.request(url) != OK:
+		http.queue_free()
+		return {}
+	var reply: Array = await http.request_completed
+	http.queue_free()
+	if reply[0] != HTTPRequest.RESULT_SUCCESS or reply[1] != 200:
+		return {}
+	var value: Variant = JSON.parse_string(reply[3].get_string_from_utf8())
+	return value if value is Dictionary else {}
+
+
+func _jam_article() -> void:
+	if LabPolicy.store_hidden() or not Session.is_authenticated() or _jam_card.is_empty():
+		Shell.show_page("home")
+		return
+	_set_title("Community")
+	_body.add_child(_press("Back to Home", "QuietButton", func() -> void: Shell.show_page("home")))
+	_body.add_child(_heading(_jam_card.title.left(180)))
+	var loading := _line("Loading the creator directory…")
+	_body.add_child(loading)
+	var data := await _article_json(JamRoster.BASE + "/reader.json")
+	if not is_instance_valid(loading) or not loading.is_inside_tree():
+		return
+	if not JamRoster.valid(data):
+		loading.text = "Couldn’t load the directory. Try the article on Blazium Games."
+		_body.add_child(_press("Open article", "Button", _open_link.bind("the article", JamRoster.ARTICLE)))
+		return
+	loading.queue_free()
+	var reader := JamRoster.new()
+	reader.follow.connect(_open_link)
+	_body.add_child(reader)
+	reader.populate(data)
 
 
 ## The hero and what is left of each shelf. With nothing featured, the first game of the first shelf that
